@@ -1,0 +1,129 @@
+name: HolyGram — Repair Dependencies
+
+on:
+  push:
+    branches: [fix/holygram-dependencies]
+    paths: [.github/workflows/repair-dependencies.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: holygram-repair-dependencies
+  cancel-in-progress: false
+
+jobs:
+  repair:
+    if: github.repository == 'steaqel-dot/HolyGram' && github.ref == 'refs/heads/fix/holygram-dependencies'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      TELEGRAM_COMMIT: 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
+    steps:
+      - name: Check the import and verify the 14 pinned dependencies
+        id: verify
+        shell: python
+        run: |
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          def git(*args, cwd='.'):
+              return subprocess.check_output(['git', *args], cwd=cwd, text=True).strip()
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          head = os.environ['GITHUB_SHA']
+          upstream = os.environ['TELEGRAM_COMMIT']
+          temp = Path(os.environ['RUNNER_TEMP'])
+          require(os.environ['GITHUB_REF'] == 'refs/heads/fix/holygram-dependencies', 'Wrong branch')
+          require(os.environ['GITHUB_REPOSITORY'] == 'steaqel-dot/HolyGram', 'Wrong repository')
+
+          # Fetch Git metadata only. Never check out upstream sources over HolyGram.
+          git('init', '-q')
+          for remote, repo, rev in [('origin', 'steaqel-dot/HolyGram', head),
+                                    ('telegram', 'TelegramMessenger/Telegram-iOS', upstream)]:
+              git('remote', 'add', remote, f'https://github.com/{repo}.git')
+              git('fetch', '--no-tags', '--no-recurse-submodules', '--filter=blob:none',
+                  '--depth=1', remote, rev)
+              require(git('rev-parse', 'FETCH_HEAD') == rev, f'Unexpected revision for {repo}')
+
+          for path in ['Telegram/BUILD', 'MODULE.bazel', 'versions.json']:
+              require(git('rev-parse', f'{head}:{path}') == git('rev-parse', f'{upstream}:{path}'),
+                      f'{path} differs from the reference. Review the upstream commit first.')
+
+          git('read-tree', head)
+          git('checkout-index', '.gitmodules')
+          config = Path('.gitmodules')
+          original = git('show', f'{upstream}:.gitmodules')
+          old = 'url=../tgcalls.git'
+          new = 'url=https://github.com/TelegramMessenger/tgcalls.git'
+          require(original.count(old) == 1, 'Unexpected tgcalls URL in Telegram')
+          fixed = original.replace(old, new)
+          require(config.read_text().strip() in (original, fixed), 'Unexpected .gitmodules changes')
+          if config.read_text().strip() == original:
+              config.write_text(config.read_text().replace(old, new))
+              git('add', '--', '.gitmodules')
+
+          modules = git('config', '-f', '.gitmodules', '--get-regexp', r'^submodule\..*\.path$')
+          paths = {v: k[:-4] + 'url' for k, v in (s.split(None, 1) for s in modules.splitlines())}
+          pins = {}
+          for entry in git('ls-tree', '-r', upstream).splitlines():
+              if entry.startswith('160000 commit '):
+                  meta, path = entry.split('\t', 1)
+                  pins[path] = meta.split()[2]
+          require(len(pins) == 14 and pins.keys() == paths.keys(), 'Unexpected upstream submodules')
+
+          for path, sha in sorted(pins.items()):
+              current = git('ls-tree', head, '--', path)
+              require(current in ('', f'160000 commit {sha}\t{path}'), f'Conflict at {path}')
+              url = git('config', '-f', '.gitmodules', '--get', paths[path])
+              require(re.fullmatch(r'https://github\.com/[\w.-]+/[\w.-]+', url), f'Invalid URL at {path}')
+              print(f'Checking {path} @ {sha}', flush=True)
+              probe = temp / ('probe-' + sha)
+              git('init', '--bare', '-q', str(probe))
+              git('fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--depth=1',
+                  '--filter=blob:none', url, sha, cwd=probe)
+              require(git('rev-parse', 'FETCH_HEAD^{commit}', cwd=probe) == sha, f'Bad pin at {path}')
+              if not current:
+                  git('update-index', '--add', '--cacheinfo', f'160000,{sha},{path}')
+
+          tree = git('write-tree')
+          changed = set(git('diff', '--name-only', '--no-renames', head, tree).splitlines())
+          require(changed <= set(pins) | {'.gitmodules'}, 'Unexpected files in staged changes')
+          for path, sha in pins.items():
+              require(git('ls-tree', tree, '--', path) == f'160000 commit {sha}\t{path}',
+                      f'Final tree mismatch at {path}')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              print('### Verified 14 dependency commits\n', file=summary)
+              for path, sha in sorted(pins.items()):
+                  print(f'- `{path}` · `{sha}`', file=summary)
+              print(f'\nChanged paths: {len(changed)}', file=summary)
+          if changed:
+              commit = git('-c', 'user.name=github-actions[bot]',
+                           '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com',
+                           'commit-tree', tree, '-p', head, '-m',
+                           'Restore pinned Telegram submodules and use the public tgcalls URL')
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+                  print(f'commit={commit}', file=out)
+
+      - name: Publish the verified commit to the repair branch only
+        if: steps.verify.outputs.commit != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          ref=refs/heads/fix/holygram-dependencies
+          [[ "$GITHUB_REF" == "$ref" && "$GITHUB_REPOSITORY" == steaqel-dot/HolyGram ]]
+          [[ "$(git rev-parse "$COMMIT^")" == "$GITHUB_SHA" ]]
+          [[ "$(git ls-remote origin "$ref" | cut -f1)" == "$GITHUB_SHA" ]]
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "$COMMIT:$ref"
+          [[ "$(git ls-remote origin "$ref" | cut -f1)" == "$COMMIT" ]]
+          echo "Published \`$COMMIT\` to \`$ref\`." >> "$GITHUB_STEP_SUMMARY"
