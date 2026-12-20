@@ -1,0 +1,107 @@
+name: HolyGram iOS Simulator
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/holygram-simulator]
+    paths: [.github/workflows/holygram-simulator.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: holygram-simulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    runs-on: xcode-27
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Select the project Xcode and prepare simulator-only settings
+        run: |
+          version=$(plutil -extract xcode raw versions.json)
+          export DEVELOPER_DIR="/Applications/Xcode_${version}.app/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          test "$(uname -m)" = arm64
+          df -h .
+          # Build-only placeholders. This public job never receives login or signing secrets.
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          config = json.loads(Path("build-system/template_minimal_development_configuration.json").read_text())
+          config.update(bundle_id="org.steaqel.HolyGram", api_id="0",
+                        api_hash="0" * 32, team_id="0000000000",
+                        app_specific_url_scheme="holygram")
+          (Path(os.environ["RUNNER_TEMP"]) / "sim.json").write_text(json.dumps(config))
+          PY
+          cat >> "$HOME/.bazelrc" <<'BAZEL'
+          startup --host_jvm_args=-Xmx2304m
+          build --//Telegram:disableProvisioningProfiles
+          build --jobs=3
+          build --worker_max_instances=2
+          build --show_progress_rate_limit=30
+          BAZEL
+
+      - name: Fetch pinned submodules
+        run: |
+          git submodule update --init --recursive --depth=1 --jobs=4
+          git submodule status --recursive > "$RUNNER_TEMP/submodules.txt"
+          cat "$RUNNER_TEMP/submodules.txt"
+          if grep -Eq '^[-+U]' "$RUNNER_TEMP/submodules.txt"; then exit 1; fi
+          df -h .
+
+      - name: Build the complete Telegram target for ARM64 Simulator
+        run: |
+          set -o pipefail
+          python3 -u build-system/Make/Make.py build \
+            --configurationPath="$RUNNER_TEMP/sim.json" \
+            --xcodeManagedCodesigning --configuration=debug_sim_arm64 \
+            --buildNumber="$GITHUB_RUN_NUMBER" 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Verify the binary, bundle and branding
+        run: |
+          out="$RUNNER_TEMP/simulator"
+          mkdir -p "$out"
+          if [[ -f bazel-bin/Telegram/Telegram.ipa ]]; then
+            ditto -x -k bazel-bin/Telegram/Telegram.ipa "$out"
+            app="$out/Payload/Telegram.app"
+          else
+            app="$PWD/bazel-bin/Telegram/Telegram.app"
+          fi
+          plist="$app/Info.plist"
+          plutil -lint "$plist"
+          test "$(plutil -extract CFBundleDisplayName raw "$plist")" = HolyGram
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = org.steaqel.HolyGram
+          test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$plist")" = HolyGram
+          test -s "$app/Assets.car"
+          binary="$app/$(plutil -extract CFBundleExecutable raw "$plist")"
+          xcrun lipo -verify_arch arm64 "$binary"
+          xcrun vtool -show-build "$binary" | tee "$RUNNER_TEMP/platform.txt"
+          grep -q IOSSIMULATOR "$RUNNER_TEMP/platform.txt"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/HolyGram-Simulator-arm64.zip"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: HolyGram-Simulator-arm64
+          path: ${{ runner.temp }}/HolyGram-Simulator-arm64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Show storage and compiler diagnostics
+        if: always()
+        run: |
+          df -h .
+          if [[ -f "$RUNNER_TEMP/build.log" ]]; then
+            grep -Ei 'error:|no space left|killed:|^fatal:' "$RUNNER_TEMP/build.log" | tail -30 | cut -c1-400 || true
+          fi
