@@ -17,7 +17,7 @@ jobs:
       - name: Import Telegram source
         run: |
           git clone --depth 1 https://github.com/TelegramMessenger/Telegram-iOS.git telegram-source
-          rsync -a --exclude='.git' telegram-source/ ./
+          rsync -a --exclude='.git' --exclude='.github/workflows/' telegram-source/ ./
           rm -rf telegram-source
 
       - name: Commit imported source
