@@ -2,19 +2,41 @@ name: HolyGram iPhone · unsigned build
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ci/holygram-iphone]
-    paths: [.github/workflows/holygram-iphone.yml]
+    inputs:
+      use_telegram_api:
+        description: "Use my Telegram API credentials and encrypt the IPA (Apple signing still required)"
+        type: boolean
+        default: false
+        required: true
+  pull_request:
+    paths:
+      - .github/workflows/holygram-iphone.yml
+      - .github/scripts/iphone_api.py
 
 permissions:
   contents: read
 
-concurrency:
-  group: holygram-iphone-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  check:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Verify personal configuration and ZIP encryption with synthetic data
+        run: python3 .github/scripts/iphone_api.py test
+
   iphone:
+    needs: check
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner
+    concurrency:
+      group: holygram-iphone-manual
+      cancel-in-progress: false
     runs-on: xcode-27
     timeout-minutes: 350
     defaults:
@@ -34,7 +56,7 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           test "$(uname -m)" = arm64
           df -h .
-          # Build-only placeholders. This public job never receives login or signing secrets.
+          # Default to a build-only template. Only the optional owner step can replace the API values.
           python3 - <<'PY'
           import json, os
           from pathlib import Path
@@ -52,6 +74,14 @@ jobs:
           build --worker_max_instances=2
           build --show_progress_rate_limit=30
           BAZEL
+
+      - name: Configure personal Telegram API access
+        if: inputs.use_telegram_api
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          HOLYGRAM_ARCHIVE_PASSWORD: ${{ secrets.HOLYGRAM_ARCHIVE_PASSWORD }}
+        run: python3 .github/scripts/iphone_api.py configure
 
       - name: Fetch pinned submodules
         run: |
@@ -78,12 +108,22 @@ jobs:
           PY
 
       - name: Compile the iOS device target including extensions
+        env:
+          PERSONAL: ${{ inputs.use_telegram_api }}
         run: |
-          set -o pipefail
-          python3 -u build-system/Make/Make.py build \
-            --configurationPath="$RUNNER_TEMP/iphone.json" \
-            --xcodeManagedCodesigning --configuration=debug_arm64 \
-            --buildNumber="$GITHUB_RUN_NUMBER" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          set -euo pipefail
+          build_iphone() {
+            python3 -u build-system/Make/Make.py build \
+              --configurationPath="$RUNNER_TEMP/iphone.json" \
+              --xcodeManagedCodesigning --configuration=debug_arm64 \
+              --buildNumber="$GITHUB_RUN_NUMBER"
+          }
+          if [[ "$PERSONAL" = true ]]; then
+            # Compiler command lines can include the API values. Keep them out of the public log.
+            build_iphone > "$RUNNER_TEMP/personal.log" 2>&1
+          else
+            build_iphone 2>&1 | tee "$RUNNER_TEMP/build.log"
+          fi
 
       - name: Verify the IPA, iOS platform, extensions and HolyGram branding
         run: |
@@ -113,14 +153,30 @@ jobs:
           for extension in "$app"/PlugIns/*.appex; do check_bundle "$extension"; done
           cp "$archive" "$RUNNER_TEMP/HolyGram-unsigned.ipa"
           shasum -a 256 "$RUNNER_TEMP/HolyGram-unsigned.ipa" >> "$GITHUB_STEP_SUMMARY"
-          echo 'Unsigned device build with test values only. No Telegram login or Apple provisioning.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Unsigned iPhone IPA. Signing and provisioning required before installation.' >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - name: Encrypt the personal archive
+        if: inputs.use_telegram_api
+        env:
+          HOLYGRAM_ARCHIVE_PASSWORD: ${{ secrets.HOLYGRAM_ARCHIVE_PASSWORD }}
+        run: python3 .github/scripts/iphone_api.py protect
+
+      - name: Upload only the protected ZIP
+        if: inputs.use_telegram_api
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: HolyGram-iPhone-unsigned
+          archive: false
+          path: ${{ runner.temp }}/HolyGram-personal.zip
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload the unsigned demo without Telegram credentials
+        if: inputs.use_telegram_api == false
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          archive: false
           path: ${{ runner.temp }}/HolyGram-unsigned.ipa
           if-no-files-found: error
-          compression-level: 0
           retention-days: 7
 
       - name: Show storage and compiler diagnostics
