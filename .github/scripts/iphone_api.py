@@ -34,21 +34,21 @@ def password():
     return value.encode("ascii") + b"\n"
 
 
-def protect(ipa, archive, key):
+def protect(ipa, archive, key, *, test=False):
     tool = shutil.which("7zz") or shutil.which("7z")
     if not tool or not ipa.is_file() or archive.exists():
         raise RuntimeError("Check 7-Zip, IPA and output location")
     # Read the password from stdin. Never put it in the command line or artifact name.
     subprocess.run([tool, "a", "-tzip", "-mx=0", "-mem=AES256", "-p", str(archive), ipa.name],
                    cwd=ipa.parent, input=key * 2, check=True, timeout=180,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                   stdout=subprocess.DEVNULL, stderr=None if test else subprocess.DEVNULL)
     with zipfile.ZipFile(archive) as z:
         item, = z.infolist()
         if (item.filename != ipa.name or item.file_size != ipa.stat().st_size
                 or not item.flag_bits & 1 or item.compress_type != 99):
             raise RuntimeError("Encrypted IPA validation failed")
-    subprocess.run([tool, "t", "-p", str(archive)], input=key, check=True, timeout=180,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run([tool, "t", str(archive)], input=key, check=True, timeout=180,
+                   stdout=subprocess.DEVNULL, stderr=None if test else subprocess.DEVNULL)
 
 
 def self_test():
@@ -69,7 +69,7 @@ def self_test():
         ipa = temp / "test.ipa"
         ipa.write_bytes(os.urandom(2048))
         os.environ["HOLYGRAM_ARCHIVE_PASSWORD"] = secrets.token_hex(20)
-        protect(ipa, temp / "test.zip", password())
+        protect(ipa, temp / "test.zip", password(), test=True)
     print("Test configuration and encrypted ZIP verified with temporary data.")
 
 
