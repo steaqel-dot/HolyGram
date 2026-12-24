@@ -6129,6 +6129,14 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                             self?.interfaceInteraction?.beginMessageSearch(.everything, "")
                         })))
                                                 
+                        if strongSelf.presentationInterfaceState.voiceMessagesAvailable {
+                            items.append(.action(ContextMenuActionItem(text: "HolyVoice Studio", icon: { _ in nil }, action: { [weak strongSelf] _, finish in
+                                finish(.dismissWithoutContent)
+                                guard let controller = strongSelf else { return }
+                                controller.view.endEditing(true)
+                                presentHolyStudio(from: controller)
+                            })))
+                        }
                         return items
                     }
                 case let .replyThread(message):

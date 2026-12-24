@@ -287,6 +287,13 @@ extension ChatControllerImpl {
         }
         
         if let audioRecorderValue = self.audioRecorderValue {
+            // Keep view-once and paid sends on Telegram's existing paths.
+            if case .send(false) = action, !sendImmediately {
+                let studio = HolyStudio.load()
+                if studio.isActive && studio.preview {
+                    updatedAction = .preview
+                }
+            }
             switch action {
             case .pause:
                 audioRecorderValue.pause()

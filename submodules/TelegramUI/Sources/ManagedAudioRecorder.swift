@@ -145,7 +145,7 @@ private let beginToneData: TonePlayerData? = {
 }()
 
 final class ManagedAudioRecorderContext {
-    private let holyVoice = HolyVoiceProcessor(effect: .selected)
+    private let holyVoice = HolyVoiceProcessor(settings: HolyStudio.load())
     private let id: Int32
     private let micLevel: ValuePromise<Float>
     private let recordingState: ValuePromise<AudioRecordingState>
@@ -607,6 +607,19 @@ final class ManagedAudioRecorderContext {
             }
         }
         
+        guard let input = buffer.mData else { return }
+        let byteCount = Int(buffer.mDataByteSize)
+        if let processor = self.holyVoice {
+            guard let output = malloc(byteCount * 2) else { return }
+            defer { free(output) }
+            let written = processor.apply(input, count: byteCount / 2, into: output)
+            self.encodeVoiceBytes(output, length: written * 2)
+        } else {
+            self.encodeVoiceBytes(input, length: byteCount)
+        }
+    }
+
+    private func encodeVoiceBytes(_ bytes: UnsafeMutableRawPointer, length: Int) {
         let millisecondsPerPacket = 60
         let encoderPacketSizeInBytes = 16000 / 1000 * millisecondsPerPacket * 2
         
@@ -632,10 +645,10 @@ final class ManagedAudioRecorderContext {
                         self.audioBuffer.replaceSubrange(0 ..< takenBytes, with: Data())
                         currentEncoderPacketSize += takenBytes
                     }
-                } else if bufferOffset < Int(buffer.mDataByteSize) {
-                    let takenBytes = min(Int(buffer.mDataByteSize) - bufferOffset, encoderPacketSizeInBytes - currentEncoderPacketSize)
+                } else if bufferOffset < length {
+                    let takenBytes = min(length - bufferOffset, encoderPacketSizeInBytes - currentEncoderPacketSize)
                     if takenBytes != 0 {
-                        memcpy(currentEncoderPacket.advanced(by: currentEncoderPacketSize), buffer.mData?.advanced(by: bufferOffset), takenBytes)
+                        memcpy(currentEncoderPacket.advanced(by: currentEncoderPacketSize), bytes.advanced(by: bufferOffset), takenBytes)
 
                         bufferOffset += takenBytes
                         currentEncoderPacketSize += takenBytes
@@ -649,7 +662,6 @@ final class ManagedAudioRecorderContext {
                 self.audioBuffer.append(currentEncoderPacket.assumingMemoryBound(to: UInt8.self), count: currentEncoderPacketSize)
                 break
             } else {
-                self.holyVoice.apply(currentEncoderPacket.assumingMemoryBound(to: Int16.self), count: currentEncoderPacketSize / 2)
                 self.processWaveformPreview(samples: currentEncoderPacket.assumingMemoryBound(to: Int16.self), count: currentEncoderPacketSize / 2)
                 
                 self.oggWriter.writeFrame(currentEncoderPacket.assumingMemoryBound(to: UInt8.self), frameByteCount: UInt(currentEncoderPacketSize))

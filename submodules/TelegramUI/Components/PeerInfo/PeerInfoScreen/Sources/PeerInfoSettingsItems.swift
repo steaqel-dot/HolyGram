@@ -368,12 +368,10 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
     }))
     
     items[.holyMod]!.append(PeerInfoScreenDisclosureItem(id: 0, text: "HolyMod", action: { [weak interaction] in
-        guard let navigation = interaction?.getController()?.navigationController as? NavigationController else {
-            return
-        }
-        navigation.pushViewController(holyModController(context: context, privacy: { [weak interaction] in
+        guard let controller = interaction?.getController() else { return }
+        presentHolyStudio(from: controller, privacy: { [weak interaction] in
             interaction?.openSettings(.privacyAndSecurity)
-        }))
+        })
     }))
 
     var result: [(AnyHashable, [PeerInfoScreenItem])] = []
