@@ -138,6 +138,17 @@ public func chatContextMenuItems(context: AccountContext, peerId: EnginePeer.Id,
 
                     var items: [ContextMenuItem] = []
 
+                    if peerId != context.account.peerId {
+                        let id = context.account.id.int64
+                        let rule = HolyPrivacy.load(id).rule(peerId.toInt64())
+                        let title = rule.space == 0 ? "Скрыть в HolyLock" : "HolyLock"
+                        items.append(.action(ContextMenuActionItem(text: title, icon: { _ in nil }, action: { _, finish in
+                            finish(.default)
+                            DispatchQueue.main.async {
+                                NotificationCenter.default.post(name: HolyPrivacy.request, object: id, userInfo: ["peer": peerId.toInt64()])
+                            }
+                        })))
+                    }
                     if case let .search(search) = source {
                         switch search {
                         case .recentPeers:

@@ -608,7 +608,26 @@ private struct NotificationContent: CustomStringConvertible {
     func generate() -> UNNotificationContent {
         var content = UNMutableNotificationContent()
         
-        //Logger.shared.log("NotificationService", "Generating final content: \(self.description)")
+        // Build a fresh notification before rich attachments, reply actions or Siri donations.
+        var holyHideBadge = false
+        if let bundle = Bundle.main.bundleIdentifier, let dot = bundle.lastIndex(of: "."),
+           let account = self.userInfo["accountId"] as? String,
+           let shared = UserDefaults(suiteName: "group." + String(bundle[..<dot])),
+           let flags = shared.dictionary(forKey: "HolyNotice." + account) as? [String: Int] {
+            let key = self.userInfo["peerId"] as? String ?? "default"
+            let mask = flags[key] ?? flags["default"] ?? 0
+            holyHideBadge = flags["counts"] == 1
+            if mask != 0 && (self.title != nil || self.body != nil) {
+                content.title = mask == 2 ? (self.title ?? "HolyGram") : "HolyGram"
+                content.body = mask == 1 && self.isLockedMessage == nil ? (self.body ?? "Новое сообщение") : "Новое сообщение"
+                for field in ["accountId", "peerId", "msg_id", "threadId"] {
+                    content.userInfo[field] = self.userInfo[field]
+                }
+                if let sound = self.sound { content.sound = UNNotificationSound(named: UNNotificationSoundName(rawValue: sound)) }
+                if holyHideBadge { content.badge = 0 }
+                return content
+            }
+        }
 
         let names = NotificationNames(title: self.title, senderName: self.sender?.name, silent: self.silent, recipientAccountName: self.recipientAccountName)
 
@@ -683,7 +702,7 @@ private struct NotificationContent: CustomStringConvertible {
         if let sound = self.sound {
             content.sound = UNNotificationSound(named: UNNotificationSoundName(rawValue: sound))
         }
-        if let badge = self.badge {
+        if holyHideBadge { content.badge = 0 } else if let badge = self.badge {
             content.badge = badge as NSNumber
         }
         if let category = self.category {

@@ -251,6 +251,49 @@ struct ScrolledToMessageId: Equatable {
 }
 
 public final class ChatControllerImpl: TelegramBaseController, ChatController, GalleryHiddenMediaTarget, UIDropInteractionDelegate, NotificationOpenHeldChat {    
+    var holyPermit: Int64? { didSet { if self.isNodeLoaded { self.refreshHolyGate() } } }
+    private var holyGate: UIButton?
+
+    @objc private func holyLockChanged(_ note: Notification) {
+        guard note.object as? Int64 == self.context.account.id.int64 else { return }
+        self.holyPermit = nil
+        self.refreshHolyGate()
+    }
+
+    @objc private func holyRequestEntry() {
+        guard let peer = self.chatLocation.peerId?.toInt64() else { return }
+        let grant: () -> Void = { [weak self] in
+            guard let self, self.chatLocation.peerId?.toInt64() == peer, self.viewIfLoaded?.window != nil else { return }
+            self.holyPermit = peer
+        }
+        NotificationCenter.default.post(name: HolyPrivacy.request, object: self.context.account.id.int64, userInfo: ["peer": peer, "access": grant])
+    }
+
+    private func refreshHolyGate() {
+        guard self.isNodeLoaded else { return }
+        guard let peer = self.chatLocation.peerId?.toInt64(), self.holyPermit != peer,
+              HolyPrivacy.load(self.context.account.id.int64).rule(peer).space != 0 else {
+            self.holyGate?.removeFromSuperview()
+            self.holyGate = nil
+            return
+        }
+        if let gate = self.holyGate {
+            self.view.bringSubviewToFront(gate)
+            return
+        }
+        let gate = UIButton(type: .system)
+        gate.frame = self.view.bounds
+        gate.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        gate.backgroundColor = .black
+        gate.setTitleColor(.white, for: .normal)
+        gate.setTitle("HolyLock  ·  Разблокировать", for: .normal)
+        gate.accessibilityViewIsModal = true
+        gate.addTarget(self, action: #selector(self.holyRequestEntry), for: .touchUpInside)
+        self.view.endEditing(true)
+        self.view.addSubview(gate)
+        self.holyGate = gate
+    }
+
     var validLayout: ContainerViewLayout?
     
     public weak var parentController: ViewController?
@@ -7583,6 +7626,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
     
     override public func loadDisplayNode() {
         self.loadDisplayNodeImpl()
+        NotificationCenter.default.addObserver(self, selector: #selector(self.holyLockChanged(_:)), name: .holyReLock, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(self.holyLockChanged(_:)), name: HolyPrivacy.changed, object: nil)
+        self.refreshHolyGate()
         self.galleryPresentationContext.view = self.view
         self.galleryPresentationContext.controllersUpdated = { [weak self] _ in
             guard let self else {
@@ -7594,6 +7640,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
     
     override public func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        self.refreshHolyGate()
         self.forwardSideListAppearance(.willAppear, animated: animated)
 
         // The companion slides in with the chat, and out with it (hidden only once it is gone).
@@ -8220,6 +8267,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
     
     override public func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        self.holyPermit = nil
         self.forwardSideListAppearance(.didDisappear, animated: animated)
         self.chatDisplayNode.companionIsVisible = false
         // Covered by another screen or popped: its unread counters are not on screen.
@@ -8447,6 +8495,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
         let chatLayout = self.sideListDockedChatLayout(layout)
         self.sideListAppliedChatLayout = chatLayout
         self.chatContainerLayoutUpdated(chatLayout, transition: transition)
+        if self.holyGate != nil { self.refreshHolyGate() }
     }
 
     private func chatContainerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
@@ -11322,6 +11371,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
             
             self.currentChatSwitchDirection = nil
             self.chatLocation = updatedChatLocation
+            self.holyPermit = nil
             self.chatLocationContextHolder = chatLocationContextHolder
             historyNode.areContentAnimationsEnabled = true
             self.chatDisplayNode.prepareSwitchToChatLocation(chatLocation: chatLocation, historyNode: historyNode, animationDirection: nil)
@@ -11369,6 +11419,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
             
             self.currentChatSwitchDirection = nil
             self.chatLocation = updatedChatLocation
+            self.holyPermit = nil
             self.chatLocationContextHolder = chatLocationContextHolder
             historyNode.areContentAnimationsEnabled = true
             self.chatDisplayNode.prepareSwitchToChatLocation(chatLocation: updatedChatLocation, historyNode: historyNode, animationDirection: nil)
@@ -11503,6 +11554,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
 
                 self.currentChatSwitchDirection = animationDirection
                 self.chatLocation = updatedChatLocation
+            self.holyPermit = nil
                 // Keep the controller's own holder in step with the location: `navigateToMessage`,
                 // `scrollToPointInHistory` and the unread-count subscription all read `self.chatLocationContextHolder`
                 // together with `self.chatLocation`, and a holder left over from the previous thread would pair a

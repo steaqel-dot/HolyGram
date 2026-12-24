@@ -958,7 +958,7 @@ public final class ChatMessageInteractiveMediaNode: ASDisplayNode, GalleryItemTr
                 }
             }
             
-            let hasSpoiler = message.attributes.contains(where: { $0 is MediaSpoilerMessageAttribute })
+            let hasSpoiler = message.attributes.contains(where: { $0 is MediaSpoilerMessageAttribute }) || (engineMedia._asMedia() is TelegramMediaImage && HolyPrivacy.load(context.account.id.int64).coverPhotos)
             var isExtendedMediaPreview = false
             var isInlinePlayableVideo = false
             var isSticker = false
@@ -2210,7 +2210,7 @@ public final class ChatMessageInteractiveMediaNode: ASDisplayNode, GalleryItemTr
                                 }
                             }
                             
-                            if message.attributes.contains(where: { $0 is MediaSpoilerMessageAttribute }), strongSelf.extendedMediaOverlayNode == nil {
+                            if hasSpoiler, strongSelf.extendedMediaOverlayNode == nil {
                                 strongSelf.internallyVisible = false
                             }
                                                         
@@ -3212,7 +3212,7 @@ public final class ChatMessageInteractiveMediaNode: ASDisplayNode, GalleryItemTr
                 icon = .lock
             }
             displaySpoiler = true
-        } else if message.attributes.contains(where: { $0 is MediaSpoilerMessageAttribute }) {
+        } else if message.attributes.contains(where: { $0 is MediaSpoilerMessageAttribute }) || (self.media?._asMedia() is TelegramMediaImage && self.context.map({ HolyPrivacy.load($0.account.id.int64).coverPhotos }) == true) {
             displaySpoiler = true
         } else if isSecretMedia {
             displaySpoiler = true

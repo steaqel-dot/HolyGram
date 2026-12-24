@@ -2483,13 +2483,14 @@ public final class ChatListNode: ListViewImpl {
         }
         |> distinctUntilChanged
         
+        let holyRevision = Atomic<Int>(value: -1)
         let chatListNodeViewTransition = combineLatest(queue: viewProcessingQueue,
             hideArchivedFolderByDefault,
             displayArchiveIntro,
             storageInfo,
             savedMessagesPeer,
             chatListViewUpdate,
-            self.statePromise.get(),
+            combineLatest(self.statePromise.get(), HolyPrivacy.changes.get()) |> map { state, _ in state },
             contacts,
             chatListFilters,
             accountIsPremium
@@ -2508,6 +2509,25 @@ public final class ChatListNode: ListViewImpl {
                 rawEntries.sort()
             }
             var isEmpty = true
+            let holy = HolyPrivacy.load(context.account.id.int64)
+            rawEntries = rawEntries.compactMap { entry -> ChatListNodeEntry? in
+                switch entry {
+                case let .PeerEntry(data):
+                    if holy.rule(data.peer.peerId.toInt64()).hidden { return nil }
+                case let .ContactEntry(data):
+                    if holy.rule(data.peer.id.toInt64()).hidden { return nil }
+                case var .GroupReferenceEntry(data):
+                    if holy.hidesCounts {
+                        data.peers.removeAll { holy.rule($0.peer.peerId.toInt64()).hidden }
+                        data.message = nil
+                        data.unreadCount = 0
+                        data.storyState = nil
+                        return .GroupReferenceEntry(data)
+                    }
+                default: break
+                }
+                return entry
+            }
             var entries = rawEntries.filter { entry in
                 switch entry {
                 case let .PeerEntry(peerEntry):
@@ -2974,7 +2994,7 @@ public final class ChatListNode: ListViewImpl {
                 }
             }
             
-            var forceAllUpdated = false
+            var forceAllUpdated = holyRevision.swap(holy.revision) != holy.revision
             let previousChatListFiltersValue = previousChatListFilters.swap(chatListFilters)
             if chatListFilters != previousChatListFiltersValue {
                 forceAllUpdated = true

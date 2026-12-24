@@ -120,7 +120,7 @@ private final class HolyStudioController: UITableViewController {
                     self.sections.append((title, matches.map { .option($0.id, $0.title) }))
                 }
             }
-            if self.privacy != nil { self.sections.append(("Telegram", [.privacy])) }
+            if self.privacy != nil { self.sections.append(("HolyPrivacy", [.privacy])) }
         }
         self.tableView.reloadData()
     }
@@ -181,7 +181,7 @@ private final class HolyStudioController: UITableViewController {
             cell.textLabel?.text = "Сбросить настройки микса"
             cell.textLabel?.textColor = .systemRed
         case .privacy:
-            cell.textLabel?.text = "Конфиденциальность"
+            cell.textLabel?.text = "HolyLock и конфиденциальность"
             cell.accessoryType = .disclosureIndicator
         }
         return cell

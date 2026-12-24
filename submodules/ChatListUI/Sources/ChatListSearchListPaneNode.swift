@@ -4061,6 +4061,15 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
                 let previousAdsHidden = previousAdsHidden.swap(strongSelf.adsHidden)
 
                 var entriesAndFlags = foundItems?.0
+                let holy = HolyPrivacy.load(strongSelf.context.account.id.int64)
+                entriesAndFlags = entriesAndFlags?.filter { entry in
+                    switch entry.stableId {
+                    case let .localPeerId(id), let .globalPeerId(id): return !holy.rule(id.toInt64()).hidden
+                    case let .messageId(id, _): return !holy.rule(id.peerId.toInt64()).hidden
+                    default: return true
+                    }
+                }
+
 
                 let isSearching = foundItems?.1 ?? false
                 let currentQuery = foundItems?.2
@@ -4701,6 +4710,15 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
         )
         |> deliverOnMainQueue).startStrict(next: { [weak self] presentationData, recentItems in
             if let strongSelf = self {
+                let holy = HolyPrivacy.load(strongSelf.context.account.id.int64)
+                var recentItems = recentItems
+                recentItems.entries = recentItems.entries.filter { entry in
+                    switch entry.stableId {
+                    case let .peerId(id, _): return !holy.rule(id.toInt64()).hidden
+                    case .topPeers: return !holy.hidesCounts
+                    default: return true
+                    }
+                }
                 let previousRecentItems = previousRecentItemsValue.swap(recentItems)
 
                 var firstTime = previousRecentItems == nil

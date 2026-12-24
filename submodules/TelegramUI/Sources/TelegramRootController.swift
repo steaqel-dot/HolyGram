@@ -75,6 +75,7 @@ private class DetailsChatPlaceholderNode: ASDisplayNode, NavigationDetailsPlaceh
 }
 
 public final class TelegramRootController: NavigationController, TelegramRootControllerInterface {
+    private var holyLock: HolyLockCoordinator?
     private let context: AccountContext
     
     public var rootTabController: TabBarController?
@@ -268,6 +269,10 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             strongSelf.pushViewController(debugController(sharedContext: strongSelf.context.sharedContext, context: strongSelf.context))
         }
         controllers.append(accountSettingsController)
+        self.holyLock = HolyLockCoordinator(root: self, context: self.context)
+        tabBarController.holyTripleTap = { [weak self] selected in
+            if selected === self?.accountSettingsController { self?.holyLock?.open() }
+        }
                 
         let chatsIndex = controllers.firstIndex(where: { $0 === chatListController }) ?? 0
         tabBarController.setControllers(controllers, selectedIndex: restoreSettignsController != nil ? (controllers.count - 1) : chatsIndex)

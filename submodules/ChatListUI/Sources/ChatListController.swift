@@ -525,9 +525,9 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
             }
         }
         
-        self.badgeDisposable = (combineLatest(renderedTotalUnreadCount(accountManager: context.sharedContext.accountManager, engine: context.engine), self.presentationDataValue.get()) |> deliverOnMainQueue).startStrict(next: { [weak self] count, presentationData in
+        self.badgeDisposable = (combineLatest(renderedTotalUnreadCount(accountManager: context.sharedContext.accountManager, engine: context.engine), self.presentationDataValue.get(), HolyPrivacy.changes.get()) |> deliverOnMainQueue).startStrict(next: { [weak self] count, presentationData, _ in
             if let strongSelf = self {
-                if count.0 == 0 {
+                if count.0 == 0 || HolyPrivacy.load(strongSelf.context.account.id.int64).hidesCounts {
                     strongSelf.tabBarItem.badgeValue = ""
                     strongSelf.tabBarItem.accessibilityValue = nil
                 } else {
@@ -3946,7 +3946,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
         let filterItems = chatListFilterItems(context: self.context)
         var notifiedFirstUpdate = false
         self.filterDisposable.set((combineLatest(queue: .mainQueue(),
-            filterItems,
+            combineLatest(filterItems, HolyPrivacy.changes.get()) |> map { items, _ in items },
             self.context.account.postbox.peerView(id: self.context.account.peerId),
             self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.UserLimits(isPremium: false))
         )
@@ -3961,6 +3961,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
             let (_, items) = countAndFilterItems
             var filterItems: [ChatListFilterTabEntry] = []
             
+            let hideBadges = HolyPrivacy.load(strongSelf.context.account.id.int64).hidesCounts
             for (filter, unreadCount, hasUnmutedUnread) in items {
                 switch filter {
                     case .allChats:
@@ -3970,7 +3971,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                             filterItems.append(.all(unreadCount: 0))
                         }
                     case let .filter(id, title, _, _):
-                        filterItems.append(.filter(id: id, text: title, unread: ChatListFilterTabEntryUnreadCount(value: unreadCount, hasUnmuted: hasUnmutedUnread)))
+                        filterItems.append(.filter(id: id, text: title, unread: ChatListFilterTabEntryUnreadCount(value: hideBadges ? 0 : unreadCount, hasUnmuted: !hideBadges && hasUnmutedUnread)))
                 }
             }
             

@@ -241,6 +241,8 @@ open class TabBarControllerImpl: ViewController, TabBarController {
         }
     }
     
+    public var holyTripleTap: ((ViewController) -> Void)?
+    private var holyTaps: (Int, Double, Int) = (-1, 0, 0)
     private var debugTapCounter: (Double, Int) = (0.0, 0)
     
     public func frameForControllerTab(controller: ViewController) -> CGRect? {
@@ -276,12 +278,19 @@ open class TabBarControllerImpl: ViewController, TabBarController {
                 // A tap on the bar ends a swipe between tabs where it is.
                 strongSelf.finishTabSwipeImmediately()
                 
+                if longTap { strongSelf.holyTaps = (-1, 0, 0) }
                 if longTap, let controller = strongSelf.controllers[index] as? TabBarContainedController {
                     controller.presentTabBarPreviewingController(sourceNodes: itemNodes)
                     return
                 }
 
                 let timestamp = CACurrentMediaTime()
+                if !longTap && index < strongSelf.controllers.count {
+                    let last = strongSelf.holyTaps
+                    let taps = last.0 == index && timestamp - last.1 <= 0.4 ? last.2 + 1 : 1
+                    strongSelf.holyTaps = (index, timestamp, taps == 3 ? 0 : taps)
+                    if taps == 3 { strongSelf.holyTripleTap?(strongSelf.controllers[index]) }
+                }
                 if strongSelf.debugTapCounter.0 < timestamp - 0.4 {
                     strongSelf.debugTapCounter.0 = timestamp
                     strongSelf.debugTapCounter.1 = 0

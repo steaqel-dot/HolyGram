@@ -300,7 +300,7 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
     if let starsState = data.starsState {
         if !isPremiumDisabled || abs(starsState.balance.value) > 0 {
             let balanceText: NSAttributedString
-            if abs(starsState.balance.value) > 0 {
+            if !HolyPrivacy.load(context.account.id.int64).hideStars && abs(starsState.balance.value) > 0 {
                 let formattedLabel = formatStarsAmountText(starsState.balance, dateTimeFormat: presentationData.dateTimeFormat)
                 let smallLabelFont = Font.regular(floor(presentationData.listsFontSize.itemListBaseFontSize / 17.0 * 13.0))
                 let labelFont = Font.regular(presentationData.listsFontSize.itemListBaseFontSize)
@@ -370,10 +370,13 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
     items[.holyMod]!.append(PeerInfoScreenDisclosureItem(id: 0, text: "HolyMod", action: { [weak interaction] in
         guard let controller = interaction?.getController() else { return }
         presentHolyStudio(from: controller, privacy: { [weak interaction] in
-            interaction?.openSettings(.privacyAndSecurity)
+            NotificationCenter.default.post(name: HolyPrivacy.request, object: context.account.id.int64, userInfo: ["native": { interaction?.openSettings(.privacyAndSecurity) } as () -> Void])
         })
     }))
 
+    let holy = HolyPrivacy.load(context.account.id.int64)
+    if holy.hideAccounts { items[.accounts] = [] }
+    if holy.hidePhone { items[.phone] = [] }
     var result: [(AnyHashable, [PeerInfoScreenItem])] = []
     for section in SettingsSection.allCases {
         if let sectionItems = items[section], !sectionItems.isEmpty {

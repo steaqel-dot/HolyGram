@@ -137,10 +137,9 @@ final class AuthorizedApplicationContext {
     }
     
     var applicationBadge: Signal<Int32, NoError> {
-        return renderedTotalUnreadCount(accountManager: self.context.sharedContext.accountManager, engine: self.context.engine)
-        |> map {
-            $0.0
-        }
+        let id = self.context.account.id.int64
+        return combineLatest(renderedTotalUnreadCount(accountManager: self.context.sharedContext.accountManager, engine: self.context.engine), HolyPrivacy.changes.get())
+        |> map { total, _ in HolyPrivacy.load(id).hidesCounts ? 0 : total.0 }
     }
     
     let isReady = Promise<Bool>()
@@ -426,7 +425,7 @@ final class AuthorizedApplicationContext {
                                 }
                             }
                             
-                            if inAppNotificationSettings.displayPreviews {
+                            if inAppNotificationSettings.displayPreviews && HolyPrivacy.load(strongSelf.context.account.id.int64).notice(firstMessage.id.peerId.toInt64()) == 0 {
                                 let presentationData = strongSelf.context.sharedContext.currentPresentationData.with { $0 }
                                 strongSelf.notificationController.enqueue(ChatMessageNotificationItem(context: strongSelf.context, strings: presentationData.strings, dateTimeFormat: presentationData.dateTimeFormat, nameDisplayOrder: presentationData.nameDisplayOrder, messages: messages, threadData: threadData, tapAction: {
                                     if let strongSelf = self {

@@ -2757,7 +2757,8 @@ public final class SharedAccountContextImpl: SharedAccountContext {
     /// first decision.
     func latchChatListV2(appConfiguration: AppConfiguration, accountId: AccountRecordId) -> Bool {
         return self.chatListV2Latch.decide {
-            let debugOptOut = self.immediateExperimentalUISettings.chatListLegacy
+            // HolyLock filters the classic list. Keep all accounts on this renderer.
+            let debugOptOut = true
             let serverKillswitch = ChatListV2Switch.serverKillswitch(hasServerConfiguration: appConfiguration.data != nil, appConfigurationValue: { key in
                 return appConfiguration.data?[key]
             })
@@ -2784,7 +2785,7 @@ public final class SharedAccountContextImpl: SharedAccountContext {
                 return appConfiguration.data?[key]
             })
             let rememberedKillswitch = SettingsV2SwitchMemory().remembered(accountId: accountId.int64)
-            let result = SettingsV2Switch.opensV2(debugFlag: debugFlag, serverKillswitch: serverKillswitch, rememberedKillswitch: rememberedKillswitch)
+            let result = SettingsV2Switch.opensV2(debugFlag: debugFlag && HolyPrivacy.supportsSettingsV2, serverKillswitch: serverKillswitch, rememberedKillswitch: rememberedKillswitch)
             Logger.shared.log("SettingsV2", "opens v2: \(result) (debug flag \(debugFlag), server \(String(describing: serverKillswitch)), remembered \(String(describing: rememberedKillswitch)))")
             return result
         }
