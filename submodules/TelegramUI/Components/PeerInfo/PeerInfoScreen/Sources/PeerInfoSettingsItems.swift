@@ -29,6 +29,7 @@ enum SettingsSection: Int, CaseIterable {
     case payment
     case extra
     case support
+    case holyMod
 }
 
 func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentationData: PresentationData, interaction: PeerInfoInteraction, isExpanded: Bool) -> [(AnyHashable, [PeerInfoScreenItem])] {
@@ -366,6 +367,15 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
         interaction.openSettings(.tips)
     }))
     
+    items[.holyMod]!.append(PeerInfoScreenDisclosureItem(id: 0, text: "HolyMod", action: { [weak interaction] in
+        guard let navigation = interaction?.getController()?.navigationController as? NavigationController else {
+            return
+        }
+        navigation.pushViewController(holyModController(context: context, privacy: { [weak interaction] in
+            interaction?.openSettings(.privacyAndSecurity)
+        }))
+    }))
+
     var result: [(AnyHashable, [PeerInfoScreenItem])] = []
     for section in SettingsSection.allCases {
         if let sectionItems = items[section], !sectionItems.isEmpty {
