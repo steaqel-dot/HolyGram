@@ -356,7 +356,7 @@ final class GiftOptionsScreenComponent: Component {
             self.updateScrolling(interactive: true, transition: self.nextScrollTransition ?? .immediate)
         }
         
-        private func openGift(gift: StarGift, skipDateCheck: Bool = false) {
+        private func openGift(gift: StarGift, skipDateCheck: Bool = false, telegramOnly: Bool = false) {
             guard let component = self.component, let environment = self.environment else {
                 return
             }
@@ -373,6 +373,57 @@ final class GiftOptionsScreenComponent: Component {
                     mainController = controller
                 }
                 if case let .generic(gift) = gift {
+                    if !telegramOnly && !skipDateCheck, let peer = self.state?.peer, case .user = peer, peer.id == component.peerId {
+                        let account = context.account.id.int64
+                        let visual = HolyVisual.load(account)
+                        if visual.enabled {
+                            guard let host = controller.view.window?.rootViewController, host.presentedViewController == nil else { return }
+                            var symbol = "🎁"
+                            for attribute in gift.file.attributes {
+                                if case let .Sticker(emoji, _, _) = attribute, !emoji.isEmpty {
+                                    symbol = String(emoji.prefix(1))
+                                    break
+                                }
+                            }
+                            let personal = peer.id == context.account.peerId
+                            let price = Int64(gift.price)
+                            let label = personal ? "Добавить себе" : "Создать карточку"
+                            let detail = personal ? "Подарок появится в вашей витрине." : "Карточка останется в HolyVisual. Можно открыть чат с новым черновиком или скопировать текст."
+                            let dialog = UIAlertController(title: symbol + "  " + (gift.title ?? "Подарок") + "  #" + String(visual.nextNumber), message: "HolyVisual · ⭐ " + String(visual.stars) + "\n" + detail, preferredStyle: .alert)
+                            let create = UIAlertAction(title: label + " · ⭐ " + String(price), style: .default) { [weak host] _ in
+                                var latest = HolyVisual.load(account)
+                                guard let card = latest.create(gift.id, symbol: symbol, price: price, personal: personal) else { return }
+                                latest.save(account)
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                                    guard let host, host.presentedViewController == nil else { return }
+                                    let receipt = UIAlertController(title: card.symbol + "  #" + String(card.number), message: personal ? "Добавлено в витрину HolyVisual" : "Новый черновик заменит текущий текст в чате. Отправку нужно подтвердить в чате. Получатель удерживает сообщение для добавления.", preferredStyle: .alert)
+                                    if !personal {
+                                        if let navigation = mainController.navigationController as? NavigationController {
+                                            receipt.addAction(UIAlertAction(title: "Открыть чат с черновиком", style: .default) { [weak navigation] _ in
+                                                guard let navigation, HolyVisual.load(account).enabled else { return }
+                                                let input = ChatTextInputState(inputText: NSAttributedString(string: card.text))
+                                                context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigation, context: context, chatLocation: .peer(peer), updateTextInputState: input))
+                                            })
+                                        }
+                                        receipt.addAction(UIAlertAction(title: "Скопировать карточку", style: .default) { _ in UIPasteboard.general.string = card.text })
+                                    }
+                                    receipt.addAction(UIAlertAction(title: "Закрыть", style: .cancel))
+                                    host.present(receipt, animated: true)
+                                }
+                            }
+                            create.isEnabled = price >= 0 && price <= visual.stars
+                            dialog.addAction(create)
+                            dialog.addAction(UIAlertAction(title: "Перейти к покупке в Telegram", style: .default) { [weak self] _ in
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                                    guard let self, self.component?.peerId == peer.id else { return }
+                                    self.openGift(gift: starGift, telegramOnly: true)
+                                }
+                            })
+                            dialog.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+                            host.present(dialog, animated: true)
+                            return
+                        }
+                    }
                     if !skipDateCheck, let lockedUntilDate = gift.lockedUntilDate, currentTime < lockedUntilDate {
                         self.loadingGiftId = gift.id
                         Queue.mainQueue().after(0.25) {

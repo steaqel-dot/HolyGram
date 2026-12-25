@@ -64,6 +64,44 @@ extension ChatControllerImpl {
                 var (allowedReactions, _) = allowedReactionsAndStars
                 
                 var actions = actions
+                if case var .list(items) = actions.content, !items.isEmpty,
+                   message.author?.id == message.id.peerId, message.forwardInfo == nil,
+                   message.id.peerId.namespace == Namespaces.Peer.CloudUser,
+                   let card = HolyVisual.Card.decode(message.text) {
+                    let account = self.context.account.id.int64
+                    let state = HolyVisual.load(account)
+                    if state.enabled && !state.gifts.contains(where: { $0.id == card.id }) {
+                        items.insert(.action(ContextMenuActionItem(text: "Добавить в HolyVisual", icon: { _ in nil }, action: { [weak self] _, finish in
+                            finish(.default)
+                            guard let self else { return }
+                            let _ = (self.context.engine.payments.cachedStarGifts()
+                            |> take(1)
+                            |> deliverOnMainQueue).startStandalone(next: { [weak self] gifts in
+                                guard let self, let host = self.view.window?.rootViewController, host.presentedViewController == nil else { return }
+                                var symbol = "🎁"
+                                for candidate in gifts ?? [] {
+                                    if case let .generic(gift) = candidate, gift.id == card.gift {
+                                        for attribute in gift.file.attributes {
+                                            if case let .Sticker(emoji, _, _) = attribute, !emoji.isEmpty {
+                                                symbol = String(emoji.prefix(1))
+                                                break
+                                            }
+                                        }
+                                        break
+                                    }
+                                }
+                                let item = HolyVisual.Card(gift: card.gift, number: card.number, symbol: symbol, id: card.id)
+                                var latest = HolyVisual.load(account)
+                                guard latest.collect(item) else { return }
+                                latest.save(account)
+                                let confirmation = UIAlertController(title: symbol + "  #" + String(card.number), message: "Добавлено в витрину HolyVisual", preferredStyle: .alert)
+                                confirmation.addAction(UIAlertAction(title: "Готово", style: .default))
+                                host.present(confirmation, animated: true)
+                            })
+                        })), at: 0)
+                    }
+                    actions.content = .list(items)
+                }
                 switch actions.content {
                 case let .list(itemList):
                     if itemList.isEmpty {

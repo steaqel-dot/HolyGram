@@ -1,9 +1,9 @@
 import UIKit
 import AccountContext
 
-public func presentHolyStudio(from source: UIViewController, privacy: (() -> Void)? = nil) {
+public func presentHolyStudio(from source: UIViewController, privacy: (() -> Void)? = nil, visual: (() -> Void)? = nil) {
     guard let root = source.view.window?.rootViewController, root.presentedViewController == nil else { return }
-    let studio = HolyStudioController(privacy: privacy)
+    let studio = HolyStudioController(privacy: privacy, visual: visual)
     root.present(UINavigationController(rootViewController: studio), animated: true)
 }
 
@@ -56,16 +56,18 @@ private final class HolySliderCell: UITableViewCell {
 private final class HolyStudioController: UITableViewController {
     private enum Row {
         case option(String, String)
-        case preview, intensity, privacy, save, reset
+        case preview, intensity, privacy, visual, save, reset
         case knob(String, WritableKeyPath<HolyMix, Float>, ClosedRange<Float>, String)
     }
 
     private var model = HolyStudio.load()
     private var sections: [(String, [Row])] = []
+    private let visual: (() -> Void)?
     private let privacy: (() -> Void)?
     private let tabs = UISegmentedControl(items: ["Голоса", "Избранное", "Конструктор"])
 
-    init(privacy: (() -> Void)?) {
+    init(privacy: (() -> Void)?, visual: (() -> Void)?) {
+        self.visual = visual
         self.privacy = privacy
         if #available(iOS 13.0, *) { super.init(style: .insetGrouped) }
         else { super.init(style: .grouped) }
@@ -97,6 +99,7 @@ private final class HolyStudioController: UITableViewController {
     private func refreshRows() {
         let current = self.model.all.first { $0.id == self.model.selected }?.title ?? (self.model.selected == "custom" ? "Мой микс" : "Без эффекта")
         self.sections = [(current, [.option("original", "Без эффекта"), .preview, .intensity])]
+        if self.visual != nil && self.tabs.selectedSegmentIndex == 0 { self.sections.insert(("HolyVisual", [.visual]), at: 1) }
         let voices = self.model.all
         if self.tabs.selectedSegmentIndex == 2 {
             self.sections.append(("Настройка голоса", [
@@ -142,7 +145,7 @@ private final class HolyStudioController: UITableViewController {
         if self.tabs.selectedSegmentIndex == 2 {
             return "Выберите «Мой микс», чтобы применять настройки. Сохранённые копии появятся в разделе «Голоса»."
         }
-        return section == 1 ? "Смахните голос влево, чтобы изменить избранное. Эффекты не гарантируют анонимность." : nil
+        return section == (self.visual == nil ? 1 : 2) ? "Смахните голос влево, чтобы изменить избранное. Эффекты не гарантируют анонимность." : nil
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
@@ -180,6 +183,9 @@ private final class HolyStudioController: UITableViewController {
         case .reset:
             cell.textLabel?.text = "Сбросить настройки микса"
             cell.textLabel?.textColor = .systemRed
+        case .visual:
+            cell.textLabel?.text = "Профиль, баланс и подарки"
+            cell.accessoryType = .disclosureIndicator
         case .privacy:
             cell.textLabel?.text = "HolyLock и конфиденциальность"
             cell.accessoryType = .disclosureIndicator
@@ -203,6 +209,8 @@ private final class HolyStudioController: UITableViewController {
             self.model.resetMix()
             self.model.save()
             self.refreshRows()
+        case .visual:
+            self.dismiss(animated: true, completion: self.visual)
         case .privacy:
             self.dismiss(animated: true, completion: self.privacy)
         case .save:

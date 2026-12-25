@@ -48,6 +48,7 @@ enum InfoSection: Int, CaseIterable {
     case agentProviders
     case balances
     case permissions
+    case holyVisual
     case peerInfoTrailing
     case peerSettings
     case peerMembers
@@ -975,6 +976,23 @@ func infoItems(
         }
     }
     
+    if isMyProfile {
+        let state = HolyVisual.load(context.account.id.int64)
+        if state.enabled {
+            let privacy = HolyPrivacy.load(context.account.id.int64)
+            var summary = [String]()
+            if !privacy.hidePhone && !state.number.isEmpty { summary.append("+888 " + state.number) }
+            summary.append("Рейтинг " + String(state.rating))
+            if !privacy.hideStars { summary.append("⭐ " + String(state.stars)) }
+            summary.append("Gram " + String(state.gram))
+            let showcase = state.gifts.prefix(6).map { $0.symbol + " #" + String($0.number) }.joined(separator: "   ")
+            items[.holyVisual]!.append(PeerInfoScreenDisclosureItem(id: 0, text: state.badge ? "👻 HolyVisual" : "HolyVisual", action: { [weak interaction] in
+                openHolyVisual(context.account.id.int64, interaction: interaction)
+            }))
+            items[.holyVisual]!.append(PeerInfoScreenCommentItem(id: 1, text: summary.joined(separator: "  ·  ") + (showcase.isEmpty ? "" : "\n" + showcase)))
+        }
+    }
+
     var result: [(AnyHashable, [PeerInfoScreenItem])] = []
     for section in InfoSection.allCases {
         if let sectionItems = items[section], !sectionItems.isEmpty {
