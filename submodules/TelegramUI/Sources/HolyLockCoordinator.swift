@@ -5,7 +5,6 @@ import SwiftSignalKit
 import TelegramCore
 import AccountContext
 import Display
-import Postbox
 
 extension Notification.Name {
     static let holyReLock = Notification.Name("HolyLock.relock")
