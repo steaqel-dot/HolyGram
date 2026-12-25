@@ -116,7 +116,7 @@ private final class HolyStudioController: UITableViewController {
         } else if self.tabs.selectedSegmentIndex == 1 {
             self.sections.append(("Избранное", voices.filter { self.model.favorites.contains($0.id) }.map { .option($0.id, $0.title) }))
         } else {
-            let names = ["Реалистичные", "Мемные", "Мрачные", "Технологические", "HolyGram", "Мои голоса"]
+            let names = ["Реалистичные", "Мемные", "Мрачные", "Технологические", "Holygram", "Мои голоса"]
             for (group, title) in names.enumerated() {
                 let matches = voices.filter { $0.group == group }
                 if !matches.isEmpty {

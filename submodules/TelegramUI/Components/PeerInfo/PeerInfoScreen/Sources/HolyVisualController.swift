@@ -35,7 +35,7 @@ final class HolyVisualController: UITableViewController {
 
     private func terms() {
         let message = """
-        Балансы Stars и Gram, номер +888, рейтинг, значок и подарки HolyVisual — оформление внутри HolyGram. Они не имеют денежной стоимости, не подтверждают владение, оплату или верификацию и не меняют данные Telegram.
+        Балансы Stars и Gram, номер +888, рейтинг, значок и подарки HolyVisual — оформление внутри Holygram. Они не имеют денежной стоимости, не подтверждают владение, оплату или верификацию и не меняют данные Telegram.
 
         Обычные покупки Telegram используют настоящий баланс. Выбор HolyVisual создаёт только карточку. Звёзды HolyVisual списываются при создании, даже если вы не отправите черновик.
 
@@ -92,7 +92,7 @@ final class HolyVisualController: UITableViewController {
             if self?.state.enabled == true { self?.update { $0.disable() } } else { self?.terms() }
         }]
         first.append(Row("Условия режима") { [weak self] in self?.terms() })
-        sections = [("HolyGram", first)]
+        sections = [("Holygram", first)]
         if current.enabled {
             func field(_ id: Field, _ name: String, _ value: String) -> Row {
                 return Row(name, value) { [weak self] in self?.edit(id, title: name, current: value) }

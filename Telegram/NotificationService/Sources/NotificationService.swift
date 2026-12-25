@@ -618,7 +618,7 @@ private struct NotificationContent: CustomStringConvertible {
             let mask = flags[key] ?? flags["default"] ?? 0
             holyHideBadge = flags["counts"] == 1
             if mask != 0 && (self.title != nil || self.body != nil) {
-                content.title = mask == 2 ? (self.title ?? "HolyGram") : "HolyGram"
+                content.title = mask == 2 ? (self.title ?? "Holygram") : "Holygram"
                 content.body = mask == 1 && self.isLockedMessage == nil ? (self.body ?? "Новое сообщение") : "Новое сообщение"
                 for field in ["accountId", "peerId", "msg_id", "threadId"] {
                     content.userInfo[field] = self.userInfo[field]

@@ -1,4 +1,4 @@
-name: HolyGram · four modules iPhone check
+name: Holygram · four modules iPhone check
 on:
   push:
     branches: [ci/holygram-four-modules]
@@ -87,7 +87,7 @@ jobs:
             --xcodeManagedCodesigning --configuration=debug_arm64 \
             --buildNumber="$GITHUB_RUN_NUMBER" 2>&1 | tee "$RUNNER_TEMP/build.log"
 
-      - name: Verify the IPA, iOS platform, extensions and HolyGram branding
+      - name: Verify the IPA, iOS platform, extensions and Holygram branding
         run: |
           set -euo pipefail
           archive=bazel-bin/Telegram/Telegram.ipa
@@ -98,7 +98,7 @@ jobs:
           app="$out/Payload/Telegram.app"
           plist="$app/Info.plist"
           plutil -lint "$plist"
-          test "$(plutil -extract CFBundleDisplayName raw "$plist")" = HolyGram
+          test "$(plutil -extract CFBundleDisplayName raw "$plist")" = Holygram
           test "$(plutil -extract CFBundleIdentifier raw "$plist")" = org.steaqel.HolyGram
           test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$plist")" = HolyGram
           test -s "$app/Assets.car"

@@ -1,4 +1,4 @@
-name: HolyGram iPhone · unsigned build
+name: Holygram iPhone · unsigned build
 
 on:
   workflow_dispatch:
@@ -125,7 +125,7 @@ jobs:
             build_iphone 2>&1 | tee "$RUNNER_TEMP/build.log"
           fi
 
-      - name: Verify the IPA, iOS platform, extensions and HolyGram branding
+      - name: Verify the IPA, iOS platform, extensions and Holygram branding
         run: |
           set -euo pipefail
           archive=bazel-bin/Telegram/Telegram.ipa
@@ -136,7 +136,7 @@ jobs:
           app="$out/Payload/Telegram.app"
           plist="$app/Info.plist"
           plutil -lint "$plist"
-          test "$(plutil -extract CFBundleDisplayName raw "$plist")" = HolyGram
+          test "$(plutil -extract CFBundleDisplayName raw "$plist")" = Holygram
           test "$(plutil -extract CFBundleIdentifier raw "$plist")" = org.steaqel.HolyGram
           test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$plist")" = HolyGram
           test -s "$app/Assets.car"
