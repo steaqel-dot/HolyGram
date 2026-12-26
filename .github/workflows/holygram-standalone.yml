@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   storage-simulator:
-    if: github.actor == github.repository_owner
+    if: github.actor == github.repository_owner && github.ref_name == 'ci/holygram-storage-check'
     runs-on: macos-15
     timeout-minutes: 25
     steps:

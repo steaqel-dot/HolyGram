@@ -49,7 +49,8 @@ def build(work, files, sdk, app=None):
     (app / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleExecutable": "Smoke", "CFBundleName": "Smoke", "CFBundleIdentifier": BUNDLE,
         "CFBundlePackageType": "APPL", "CFBundleVersion": "1", "CFBundleShortVersionString": "1.0",
-        "CFBundleSupportedPlatforms": ["iPhoneSimulator"], "MinimumOSVersion": "17.0",
+        "CFBundleInfoDictionaryVersion": "6.0", "CFBundleDevelopmentRegion": "en",
+        "UILaunchScreen": {}, "CFBundleSupportedPlatforms": ["iPhoneSimulator"], "MinimumOSVersion": "17.0",
         "UIDeviceFamily": [1], "LSRequiresIPhoneOS": True,
     }))
     # Simulator-only identity, never copied to the IPA. No shared app group.
@@ -58,7 +59,9 @@ def build(work, files, sdk, app=None):
     run(*swift, obj, "-framework", "Security", "-framework", "UIKit",
         "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements",
         "-Xlinker", entitlement, "-o", app / "Smoke")
-    run("codesign", "--force", "--sign", "-", "--entitlements", entitlement, app)
+    if "IOSSIMULATOR" not in run("xcrun", "vtool", "-show-build", app / "Smoke"):
+        raise RuntimeError("Expected Simulator executable")
+    run("codesign", "--force", "--sign", "-", app)
 
 
 def main(work):
@@ -86,7 +89,17 @@ def main(work):
         result = Path(run("xcrun", "simctl", "get_app_container", udid, BUNDLE, "data")) / "Documents/result"
         for mode, expected in (("--first", "created"), ("--reopen", "reopened")):
             result.unlink(missing_ok=True)
-            run("xcrun", "simctl", "launch", "--terminate-running-process", udid, BUNDLE, mode, timeout=120)
+            if mode == "--reopen":
+                run("xcrun", "simctl", "terminate", udid, BUNDLE)
+            print("Launching", mode, flush=True)
+            for attempt in range(3):
+                try:
+                    run("xcrun", "simctl", "launch", udid, BUNDLE, mode, timeout=120)
+                    break
+                except subprocess.CalledProcessError:
+                    if attempt == 2 or result.is_file():
+                        raise
+                    time.sleep(8)
             deadline = time.monotonic() + 75
             while True:
                 stage = result.read_text() if result.is_file() else "no result"

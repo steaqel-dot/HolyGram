@@ -1,16 +1,28 @@
 // Runs only on a new CI simulator. No real account, profile or network is required.
 import Foundation
 import Security
+import UIKit
 
 @main
-struct HolygramKeychainSmoke {
+final class HolygramKeychainSmoke: UIResponder, UIApplicationDelegate {
+    var window: UIWindow?
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = UIViewController()
+        self.window = window
+        window.makeKeyAndVisible()
+        DispatchQueue.main.async { HolygramKeychainSmoke.runChecks() }
+        return true
+    }
+
     // simctl can miss console output when a process finishes before it attaches.
     static func mark(_ stage: String) {
         let path = NSHomeDirectory() + "/Documents/result"
         try! stage.write(toFile: path, atomically: true, encoding: .utf8)
     }
 
-    static func main() {
+    static func runChecks() {
         mark("started")
         do {
             try verify()
