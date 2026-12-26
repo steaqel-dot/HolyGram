@@ -111,18 +111,34 @@ jobs:
           app="$out/Payload/Telegram.app"
           plist="$app/Info.plist"
           plutil -lint "$plist"
-          test "$(plutil -extract CFBundleDisplayName raw "$plist")" = Holygram
-          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = org.steaqel.HolyGram.Standalone
-          test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$plist")" = HolyGram
-          test -s "$app/Assets.car"
-          test "$(plutil -extract HolygramStandalone raw "$plist")" = true
-          test "$(plutil -extract UILaunchStoryboardName raw "$plist")" = LaunchScreen
-          test "$(plutil -extract UIApplicationSceneManifest.UISceneConfigurations.UIWindowSceneSessionRoleApplication.0.UISceneDelegateClassName raw "$plist")" = SceneDelegate
-          test -n "$(find "$app" \( -name LaunchScreen.nib -o -name LaunchScreen.storyboardc \) -print -quit)"
-          test -d "$app/Frameworks/TelegramUI.framework"
-          if [[ -d "$app/PlugIns" ]] && [[ -n "$(find "$app/PlugIns" -name '*.appex' -print -quit)" ]]; then
-            echo 'Standalone package unexpectedly contains extensions.'; exit 1
-          fi
+          python3 - "$app" <<'PYCHECK'
+          from pathlib import Path
+          import plistlib, sys
+          app = Path(sys.argv[1])
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit("IPA validation: " + message)
+          with (app / "Info.plist").open("rb") as f:
+              info = plistlib.load(f)
+          require(info.get("CFBundleDisplayName") == "Holygram", "incorrect display name")
+          require(info.get("CFBundleIdentifier") == "org.steaqel.HolyGram.Standalone", "incorrect bundle identifier")
+          require(info.get("CFBundleIcons", {}).get("CFBundlePrimaryIcon", {}).get("CFBundleIconName") == "HolyGram", "incorrect primary icon")
+          require((app / "Assets.car").is_file() and (app / "Assets.car").stat().st_size > 0, "missing assets")
+          require(info.get("HolygramStandalone") is True, "standalone startup flag missing or invalid")
+          require(info.get("UILaunchStoryboardName") == "LaunchScreen", "incorrect launch screen name")
+          scenes = info.get("UIApplicationSceneManifest", {}).get("UISceneConfigurations", {}).get("UIWindowSceneSessionRoleApplication", [])
+          require(bool(scenes) and scenes[0].get("UISceneDelegateClassName") == "SceneDelegate", "incorrect scene delegate")
+          require(any(app.rglob("LaunchScreen.nib")) or any(app.rglob("LaunchScreen.storyboardc")), "missing compiled launch screen")
+          # rules_apple names the .framework directory after the Bazel target, not the Swift module.
+          framework = app / "Frameworks" / "TelegramUIFramework.framework"
+          require(framework.is_dir(), "missing TelegramUIFramework.framework")
+          with (framework / "Info.plist").open("rb") as f:
+              framework_info = plistlib.load(f)
+          require(framework_info.get("CFBundleIdentifier") == "org.steaqel.HolyGram.Standalone.TelegramUI", "incorrect UI framework identifier")
+          require((framework / framework_info["CFBundleExecutable"]).is_file(), "missing UI framework executable")
+          require(not any((app / "PlugIns").rglob("*.appex")), "unexpected standalone extensions")
+          print("Verified app identity, resources, scene, launch screen and UI framework.")
+          PYCHECK
           # The generated entitlements must request no App Group. Signing still has to grant the private Keychain.
           entitlements=bazel-bin/Telegram/TelegramEntitlements.entitlements
           plutil -lint "$entitlements"
@@ -130,8 +146,8 @@ jobs:
           import plistlib, sys
           with open(sys.argv[1], "rb") as f:
               entitlements = plistlib.load(f)
-          assert "com.apple.security.application-groups" not in entitlements
-          assert "aps-environment" not in entitlements
+          assert "com.apple.security.application-groups" not in entitlements, "Unexpected App Group entitlement"
+          assert "aps-environment" not in entitlements, "Unexpected push entitlement"
           PYENT
           check_bundle() {
             local bundle="$1" bin
