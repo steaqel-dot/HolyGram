@@ -7,6 +7,24 @@ permissions:
   contents: read
 
 jobs:
+  storage-simulator:
+    if: github.actor == github.repository_owner
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tests
+            submodules/BuildConfig
+            submodules/PasscodeCore
+            submodules/TelegramUI/Sources
+      - name: Verify private storage across two iPhone Simulator launches
+        run: |
+          xcodebuild -version
+          python3 tests/holygram_keychain_simulator.py
+
   iphone:
     if: github.actor == github.repository_owner
     runs-on: xcode-27
@@ -82,9 +100,8 @@ jobs:
           xcrun swiftc -warnings-as-errors submodules/PasscodeCore/Sources/HolygramStandaloneKeychain.swift tests/HolygramKeychainTests.swift -o "$RUNNER_TEMP/keychain-test"
           "$RUNNER_TEMP/keychain-test"
 
-      - name: Check device SDK and exercise private storage across two simulator launches
-        timeout-minutes: 8
-        run: python3 tests/holygram_keychain_simulator.py
+      - name: Check private storage with the iPhone device SDK
+        run: python3 tests/holygram_keychain_simulator.py --device
 
       - name: Require valid personal Telegram API credentials before compiling
         env:

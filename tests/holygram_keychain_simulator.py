@@ -1,9 +1,10 @@
-"""Run the standalone storage code twice in an isolated iOS Simulator before Bazel."""
+"""Check the device SDK or run the standalone storage code twice on a fresh CI simulator."""
 
 import json
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 import tempfile
 
 BUNDLE = "org.steaqel.HolyGram.Standalone"
@@ -31,13 +32,13 @@ def inputs(work):
 def build(work, files, sdk, app=None):
     target = "arm64-apple-ios17.0" + ("-simulator" if app else "")
     sdk_path = run("xcrun", "--sdk", sdk, "--show-sdk-path")
-    swift = ["xcrun", "swiftc", "-target", target, "-sdk", sdk_path,
+    swift = ["xcrun", "--sdk", sdk, "swiftc", "-target", target, "-sdk", sdk_path,
              "-import-objc-header", HEADER / "BuildConfig/BuildConfig.h", *files]
     if not app:
         run(*swift, "-typecheck")
         return
     obj = work / "BuildConfig.o"
-    run("xcrun", "clang", "-target", target, "-isysroot", sdk_path, "-fobjc-arc",
+    run("xcrun", "--sdk", sdk, "clang", "-target", target, "-isysroot", sdk_path, "-fobjc-arc",
         "-fmodules", "-I", HEADER, "-include", "Security/Security.h",
         "-DAPP_CONFIG_API_ID=0", '-DAPP_CONFIG_API_HASH=""', '-DAPP_SPECIFIC_URL_SCHEME="holygram"',
         "-DAPP_CONFIG_IS_INTERNAL_BUILD=0", "-DAPP_CONFIG_IS_APPSTORE_BUILD=0",
@@ -61,28 +62,37 @@ def build(work, files, sdk, app=None):
 
 def main(work):
     files = inputs(work)
-    build(work, files, "iphoneos")
-    print("Device SDK storage typecheck passed.", flush=True)
+    if sys.argv[1:] == ["--device"]:
+        build(work, files, "iphoneos")
+        print("Device SDK storage typecheck passed.", flush=True)
+        return
     devices = json.loads(run("xcrun", "simctl", "list", "devices", "available", "-j"))["devices"]
     options = [(runtime, device["deviceTypeIdentifier"]) for runtime, rows in devices.items()
-               if ".iOS-" in runtime for device in rows if ".iPhone-" in device.get("deviceTypeIdentifier", "")]
+               if ".iOS-" in runtime and int(runtime.split(".iOS-")[1].split("-")[0]) >= 17
+               for device in rows if ".iPhone-" in device.get("deviceTypeIdentifier", "")]
     if not options:
-        print("::warning::No installed iPhone simulator runtime. Device SDK check only.")
-        return
-    runtime, model = max(options)
+        raise RuntimeError("No usable iPhone Simulator runtime")
+    # Prefer a small phone on a preinstalled runtime to limit runner memory pressure.
+    runtime, model = min(options, key=lambda pair: ("iPhone-SE" not in pair[1], pair[0], "Pro" in pair[1], pair[1]))
+    print("Storage check:", runtime, model, flush=True)
     app = work / "Smoke.app"
     build(work, files, "iphonesimulator", app)
     udid = run("xcrun", "simctl", "create", "Holygram-CI", model, runtime)
     try:
-        run("xcrun", "simctl", "bootstatus", udid, "-b", timeout=180)
-        run("xcrun", "simctl", "install", udid, app)
+        run("xcrun", "simctl", "bootstatus", udid, "-b", timeout=480)
+        print("Booted. Installing storage test app.", flush=True)
+        run("xcrun", "simctl", "install", udid, app, timeout=300)
         for mode in ("--first", "--reopen"):
-            output = run("xcrun", "simctl", "launch", "--console", udid, BUNDLE, mode, timeout=45)
+            output = run("xcrun", "simctl", "launch", "--console", udid, BUNDLE, mode, timeout=120)
             if "HG_SMOKE_OK" not in output:
                 raise RuntimeError("Simulator storage check failed " + mode)
             print("Verified iOS Simulator storage", runtime, mode, flush=True)
     finally:
-        run("xcrun", "simctl", "delete", udid)
+        try:
+            run("xcrun", "simctl", "shutdown", udid, timeout=45)
+            run("xcrun", "simctl", "delete", udid, timeout=45)
+        except subprocess.SubprocessError:
+            print("::warning::Temporary simulator cleanup deferred to hosted VM teardown.")
 
 
 if __name__ == "__main__":
