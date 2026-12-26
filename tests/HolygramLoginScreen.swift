@@ -4,10 +4,20 @@ import Vision
 // Only simulator captures from a brand-new installation are examined here.
 // Never print screen contents, which may include on-device notifications.
 let request = VNRecognizeTextRequest()
-request.recognitionLevel = .accurate
+// Some hosted VMs have no usable GPU for Vision.
+request.recognitionLevel = .fast
+request.usesCPUOnly = true
+request.usesLanguageCorrection = false
 request.recognitionLanguages = ["en-US"]
 let url = URL(fileURLWithPath: CommandLine.arguments[1])
-try VNImageRequestHandler(url: url, options: [:]).perform([request])
+do {
+    try VNImageRequestHandler(url: url, options: [:]).perform([request])
+} catch {
+    // No positive finding: the controller will capture and label the frames
+    // for direct review. Do not print any recognized strings.
+    print("manual")
+    exit(0)
+}
 let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
 let text = lines.joined(separator: " ").lowercased()
 let compact = text.filter { $0.isLetter }

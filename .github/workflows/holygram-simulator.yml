@@ -52,7 +52,7 @@ jobs:
           xcrun simctl list runtimes available
           python3 -m py_compile tests/holygram_simulator_launch.py
 
-      - name: Check screen capture and Vision on the same single-display simulator before compilation
+      - name: Verify simulator capture and JPEG export before compilation
         timeout-minutes: 19
         run: python3 -u tests/holygram_simulator_launch.py --preflight "$RUNNER_TEMP/read-screen"
 
@@ -84,7 +84,7 @@ jobs:
           build-input/bazel-*-darwin-arm64 shutdown || echo "::warning::Bazel shutdown unavailable"
           df -h .
 
-      - name: Open the app twice and verify the visible welcome or phone entry screen
+      - name: Capture both launches for login screen review
         timeout-minutes: 43
         run: |
           set -euo pipefail
