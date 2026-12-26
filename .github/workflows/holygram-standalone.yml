@@ -76,6 +76,16 @@ jobs:
           xcrun swiftc -typecheck -warnings-as-errors -I . Client.swift
           xcrun swiftc -frontend -parse "$GITHUB_WORKSPACE/submodules/TelegramUI/Sources/AppDelegate.swift"
 
+      - name: Test signed group resolution, isolation and Keychain failures
+        run: |
+          set -euo pipefail
+          xcrun swiftc -warnings-as-errors submodules/PasscodeCore/Sources/HolygramStandaloneKeychain.swift tests/HolygramKeychainTests.swift -o "$RUNNER_TEMP/keychain-test"
+          "$RUNNER_TEMP/keychain-test"
+
+      - name: Check device SDK and exercise private storage across two simulator launches
+        timeout-minutes: 8
+        run: python3 tests/holygram_keychain_simulator.py
+
       - name: Require valid personal Telegram API credentials before compiling
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
@@ -201,6 +211,7 @@ jobs:
             echo "Verified iOS arm64: $(basename "$bundle")"
           }
           check_bundle "$app"
+          check_bundle "$app/Frameworks/TelegramUIFramework.framework"
           cp "$archive" "$RUNNER_TEMP/HolyGram-unsigned.ipa"
           shasum -a 256 "$RUNNER_TEMP/HolyGram-unsigned.ipa" >> "$GITHUB_STEP_SUMMARY"
           echo 'Standalone personal IPA; no app-group-dependent extensions or push. Signing and on-device launch validation are still required.' >> "$GITHUB_STEP_SUMMARY"
@@ -208,7 +219,10 @@ jobs:
       - name: Encrypt the personal archive
         env:
           HOLYGRAM_ARCHIVE_PASSWORD: ${{ secrets.HOLYGRAM_ARCHIVE_PASSWORD }}
-        run: python3 .github/scripts/iphone_api.py protect
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/iphone_api.py protect
+          echo "Encrypted ZIP size in bytes: $(stat -f %z "$RUNNER_TEMP/HolyGram-personal.zip")" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload only the encrypted personal archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

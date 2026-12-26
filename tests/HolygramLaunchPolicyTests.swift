@@ -2,7 +2,7 @@ import Foundation
 
 @main
 struct HolygramLaunchPolicyTests {
-    static func main() {
+    static func main() throws {
         typealias Policy = HolygramLaunchPolicy
         precondition(!Policy.validTelegramCredentials(apiId: 0, apiHash: String(repeating: "a", count: 32)))
         precondition(!Policy.validTelegramCredentials(apiId: 1, apiHash: String(repeating: "0", count: 32)))
@@ -14,6 +14,29 @@ struct HolygramLaunchPolicyTests {
         precondition(Policy.storage(standalone: true, hasExtensions: false, hasAppGroup: true, hasPrivateKeychain: true) == .privateContainer)
         precondition(Policy.storage(standalone: true, hasExtensions: true, hasAppGroup: false, hasPrivateKeychain: true) == .unexpectedExtensions)
         precondition(Policy.storage(standalone: true, hasExtensions: false, hasAppGroup: false, hasPrivateKeychain: false) == .missingPrivateKeychain)
-        print("Holygram launch policy passed.")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("telegram-data").path
+        let file = URL(fileURLWithPath: path).appendingPathComponent(".tempkey")
+        try Policy.preparePrivateRoot(path)
+        let key = Data(repeating: 1, count: 32)
+        let salt = Data(repeating: 2, count: 16)
+        precondition(!Policy.hasPersistedKey(path, key: key, salt: salt))
+        try key.write(to: file)
+        try Policy.preparePrivateRoot(path)
+        try (key + salt).write(to: file)
+        try Policy.preparePrivateRoot(path)
+        precondition(Policy.hasPersistedKey(path, key: key, salt: salt))
+        precondition(!Policy.hasPersistedKey(path, key: key, salt: Data(repeating: 3, count: 16)))
+        let damaged = Data([0])
+        try damaged.write(to: file)
+        do {
+            try Policy.preparePrivateRoot(path)
+            preconditionFailure("Damaged key accepted")
+        } catch let error as CocoaError where error.code == .fileReadCorruptFile {
+            let after = try Data(contentsOf: file)
+            precondition(after == damaged)
+        }
+        print("Holygram launch policy, clean install and reopen checks passed.")
     }
 }

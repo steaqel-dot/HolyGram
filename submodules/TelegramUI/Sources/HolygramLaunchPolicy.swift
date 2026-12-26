@@ -9,6 +9,30 @@ enum HolygramLaunchPolicy {
             apiHash != String(repeating: "0", count: 32)
     }
 
+    // The standalone app does not run the shared-container upgrade that normally
+    // creates telegram-data. BuildConfig needs that directory for its lock and key.
+    static func preparePrivateRoot(_ rootPath: String) throws {
+        try FileManager.default.createDirectory(atPath: rootPath, withIntermediateDirectories: true)
+        let file = URL(fileURLWithPath: rootPath).appendingPathComponent(".tempkey")
+        do {
+            let existing = try Data(contentsOf: file)
+            // BuildConfig supports a legacy 32-byte key or a 32-byte key plus 16-byte salt.
+            guard existing.count == 32 || existing.count == 48 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // A clean install has no key until BuildConfig creates it.
+        }
+    }
+
+    static func hasPersistedKey(_ rootPath: String, key: Data, salt: Data) -> Bool {
+        let file = URL(fileURLWithPath: rootPath).appendingPathComponent(".tempkey")
+        guard key.count == 32, salt.count == 16, let stored = try? Data(contentsOf: file) else {
+            return false
+        }
+        return stored == key + salt
+    }
+
     enum Storage: Equatable {
         case sharedContainer
         case privateContainer

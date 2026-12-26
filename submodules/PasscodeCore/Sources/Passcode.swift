@@ -104,9 +104,15 @@ public final class PasscodeEnvironment: @unchecked Sendable {
             throw PasscodeError.unavailable
         }
         #if !os(macOS)
-        guard !group.hasPrefix("group."),
-              group.hasSuffix("." + configuration.appGroupIdentifier.dropFirst("group.".count)) else {
-            throw PasscodeError.unavailable
+        let bundleId = String(configuration.appGroupIdentifier.dropFirst("group.".count))
+        if configuration.usesPrivateStorage {
+            guard HolygramStandaloneKeychain.isPrivate(group, bundleId: bundleId) else {
+                throw PasscodeError.unavailable
+            }
+        } else {
+            guard !group.hasPrefix("group."), group.hasSuffix("." + bundleId) else {
+                throw PasscodeError.unavailable
+            }
         }
         #endif
         self.resolvedPrivateAccessGroup = group

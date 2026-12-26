@@ -306,23 +306,6 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         }
     }
 
-    private func holygramPrivateKeychainAvailable(_ group: String) -> Bool {
-        // Check actual signing rights, not just the compiled entitlement template.
-        // A unique temporary entry is isolated from all account and passcode data.
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "org.steaqel.holygram.launch-check",
-            kSecAttrAccount as String: UUID().uuidString,
-            kSecAttrAccessGroup as String: group,
-            kSecAttrSynchronizable as String: false
-        ]
-        var insert = query
-        insert[kSecValueData as String] = Data([1])
-        insert[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let status = SecItemAdd(insert as CFDictionary, nil)
-        guard status == errSecSuccess else { return false }
-        return SecItemDelete(query as CFDictionary) == errSecSuccess
-    }
     private var dataImportSplash: LegacyDataImportSplash?
     private var memoryUsageOverlayView: UILabel?
     
@@ -666,9 +649,11 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
 
         let maybeAppGroupUrl = self.holygramStandalone ? nil : FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
         let extensions = Bundle.main.builtInPlugInsURL.flatMap { try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil) } ?? []
-        let privateGroup = BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
-        let privateKeychainAvailable = self.holygramStandalone && (privateGroup.map { self.holygramPrivateKeychainAvailable($0) } ?? false)
-        let storage = HolygramLaunchPolicy.storage(standalone: self.holygramStandalone, hasExtensions: extensions.contains { $0.pathExtension == "appex" }, hasAppGroup: maybeAppGroupUrl != nil, hasPrivateKeychain: privateKeychainAvailable)
+        let standalone = self.holygramStandalone
+        let legacyGroup = { BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId) }
+        let probe = standalone ? HolygramStandaloneKeychain.resolve(bundleId: baseAppBundleId, legacyGroup: legacyGroup) : nil
+        let privateGroup: String? = try? probe?.get()
+        let storage = HolygramLaunchPolicy.storage(standalone: self.holygramStandalone, hasExtensions: extensions.contains { $0.pathExtension == "appex" }, hasAppGroup: maybeAppGroupUrl != nil, hasPrivateKeychain: privateGroup != nil)
         let appGroupUrl: URL
         switch storage {
         case .sharedContainer:
@@ -690,12 +675,34 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         case .unexpectedExtensions:
             return self.rejectHolygramLaunch("HG-EXT: В этой версии не должно быть расширений.")
         case .missingPrivateKeychain:
-            return self.rejectHolygramLaunch("HG-KEYCHAIN: Профиль подписи не даёт доступ к личной связке ключей. Проверьте профиль и идентификатор приложения.")
+            if case let .failure(failure)? = probe {
+                let code = "HG-KC-\(failure.stage)" + (failure.status.map { " (\($0))" } ?? "")
+                let hint: String
+                if failure.status == errSecInteractionNotAllowed {
+                    hint = "Разблокируйте iPhone и заново откройте Holygram."
+                } else if failure.stage == "GROUP" {
+                    hint = "Не удалось определить личную группу ключей Holygram."
+                } else if failure.status == errSecMissingEntitlement {
+                    hint = "iOS не разрешила доступ к личной группе ключей Holygram."
+                } else {
+                    hint = "Не удалось проверить связку ключей iOS. Сохраните код ошибки."
+                }
+                return self.rejectHolygramLaunch(code + "\n" + hint)
+            }
+            return self.rejectHolygramLaunch("HG-KC-SETUP: Не удалось проверить связку ключей iOS.")
         }
         do {
-            try PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService, usesPrivateStorage: self.holygramStandalone), privateAccessGroup: {
-                BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
+            let environment = PasscodeEnvironment.shared
+            try environment.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService, usesPrivateStorage: standalone), privateAccessGroup: {
+                return standalone ? privateGroup : legacyGroup()
             })
+            if standalone {
+                // The passcode and wallet must resolve to the exact group that passed the probe.
+                let actual = try environment.sharedAccessGroup()
+                guard actual == privateGroup else {
+                    return self.rejectHolygramLaunch("HG-KC-SCOPE: Изменилась группа ключей Holygram.")
+                }
+            }
         } catch {
             return self.rejectHolygramLaunch("HG-PASSCODE: Не удалось открыть защищённое хранилище.")
         }
@@ -841,11 +848,20 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         } else {
             rootPath = rootPathForBasePath(appGroupUrl.path)
         }
-        if !isUITest && !self.holygramStandalone {
+        if standalone {
+            do {
+                try HolygramLaunchPolicy.preparePrivateRoot(rootPath)
+            } catch {
+                return self.rejectHolygramLaunch("HG-ROOT: Не удалось подготовить папку данных. Не удаляйте приложение.")
+            }
+        } else if !isUITest {
             performAppGroupUpgrades(appGroupPath: appGroupUrl.path, rootPath: rootPath)
         }
         
         let deviceSpecificEncryptionParameters = BuildConfig.deviceSpecificEncryptionParameters(rootPath, baseAppBundleId: baseAppBundleId)
+        if standalone && !HolygramLaunchPolicy.hasPersistedKey(rootPath, key: deviceSpecificEncryptionParameters.key, salt: deviceSpecificEncryptionParameters.salt) {
+            return self.rejectHolygramLaunch("HG-KEY-FILE: Не удалось проверить сохранение ключа базы данных. Не удаляйте приложение.")
+        }
         let encryptionParameters = ValueBoxEncryptionParameters(forceEncryptionIfNoSet: false, key: ValueBoxEncryptionParameters.Key(data: deviceSpecificEncryptionParameters.key)!, salt: ValueBoxEncryptionParameters.Salt(data: deviceSpecificEncryptionParameters.salt)!)
         
         TempBox.initializeShared(basePath: rootPath, processType: "app", launchSpecificId: Int64.random(in: Int64.min ... Int64.max))
