@@ -1,0 +1,88 @@
+name: Holygram · full simulator launch (no IPA export)
+on:
+  push:
+    branches: [ci/holygram-launch-ios27]
+
+permissions:
+  contents: read
+
+jobs:
+  login-screen:
+    if: github.actor == github.repository_owner
+    runs-on: xcode-27
+    timeout-minutes: 345
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Select Xcode and prepare a disposable simulator configuration
+        run: |
+          version=$(plutil -extract xcode raw versions.json)
+          export DEVELOPER_DIR="/Applications/Xcode_${version}.app/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          test "$(uname -m)" = arm64
+          df -h .
+          # This configuration is for the empty welcome screen only. Never sign in or export it.
+          python3 - <<'PY'
+          import json, os, secrets
+          from pathlib import Path
+          config = json.loads(Path("build-system/template_minimal_development_configuration.json").read_text())
+          config.update(bundle_id="org.steaqel.HolyGram.Standalone", api_id="12345",
+                        api_hash=secrets.token_hex(16), team_id="SIMTEAM123",
+                        app_specific_url_scheme="holygram")
+          (Path(os.environ["RUNNER_TEMP"]) / "iphone.json").write_text(json.dumps(config))
+          PY
+          cat >> "$HOME/.bazelrc" <<'BAZEL'
+          startup --host_jvm_args=-Xmx2304m
+          build --//Telegram:disableProvisioningProfiles
+          build --jobs=3
+          build --worker_max_instances=2
+          build --show_progress_rate_limit=30
+          BAZEL
+
+      - name: Compile the screen verifier and check iOS runtimes
+        run: |
+          set -euo pipefail
+          xcrun swiftc tests/HolygramLoginScreen.swift -o "$RUNNER_TEMP/read-screen"
+          xcrun simctl list runtimes available
+          python3 -m py_compile tests/holygram_simulator_launch.py
+
+      - name: Fetch pinned submodules
+        run: |
+          git submodule update --init --recursive --depth=1 --jobs=4
+          git submodule status --recursive > "$RUNNER_TEMP/submodules.txt"
+          cat "$RUNNER_TEMP/submodules.txt"
+          if grep -Eq '^[-+U]' "$RUNNER_TEMP/submodules.txt"; then exit 1; fi
+          df -h .
+
+      - name: Compile the complete standalone simulator target
+        run: |
+          set -euo pipefail
+          python3 -u build-system/Make/Make.py build \
+            --configurationPath="$RUNNER_TEMP/iphone.json" \
+            --xcodeManagedCodesigning --configuration=debug_sim_arm64 \
+            --buildNumber="$GITHUB_RUN_NUMBER" > "$RUNNER_TEMP/simulator.log" 2>&1 || {
+              grep -E 'error:|^ERROR:|No space left on device' "$RUNNER_TEMP/simulator.log" | cut -c 1-250 | tail -20
+              exit 1
+            }
+          mkdir -p "$RUNNER_TEMP/simulator/Payload"
+          if [[ -f bazel-bin/Telegram/Telegram.ipa ]]; then
+            ditto -x -k bazel-bin/Telegram/Telegram.ipa "$RUNNER_TEMP/simulator"
+          else
+            ditto bazel-bin/Telegram/Telegram.app "$RUNNER_TEMP/simulator/Payload/Telegram.app"
+          fi
+          # Release compiler memory before booting the simulator on a hosted Mac.
+          build-input/bazel-*-darwin-arm64 shutdown || echo "::warning::Bazel shutdown unavailable"
+          df -h .
+
+      - name: Open the app twice and verify the visible welcome or phone entry screen
+        timeout-minutes: 43
+        run: |
+          set -euo pipefail
+          python3 -u tests/holygram_simulator_launch.py \
+            "$RUNNER_TEMP/simulator/Payload/Telegram.app" "$RUNNER_TEMP/read-screen"
