@@ -1,0 +1,44 @@
+name: Holygram · offline Keychain diagnostic only
+on:
+  push:
+    branches: [ci/holygram-signing-check]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.actor == github.repository_owner && github.repository == 'steaqel-dot/HolyGram'
+    runs-on: macos-15
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tests
+            submodules/BuildConfig
+            submodules/PasscodeCore
+            submodules/TelegramUI/Sources
+      - name: Run original startup tests and recheck storage with the iPhone SDK
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun swiftc -warnings-as-errors submodules/PasscodeCore/Sources/HolygramStandaloneKeychain.swift tests/HolygramKeychainTests.swift -o "$RUNNER_TEMP/original-tests"
+          "$RUNNER_TEMP/original-tests"
+          xcrun swiftc submodules/TelegramUI/Sources/HolygramLaunchPolicy.swift tests/HolygramLaunchPolicyTests.swift -o "$RUNNER_TEMP/policy"
+          "$RUNNER_TEMP/policy"
+          python3 tests/holygram_keychain_simulator.py --device
+      - name: Reproduce -34018, check private scopes and reject unrelated groups
+        run: python3 tests/SigningCheck/check.py host
+      - name: Package and validate the tiny unsigned diagnostic for iPhone
+        run: python3 tests/SigningCheck/check.py device
+      - name: Verify the diagnostic and its result screen on two fresh launches
+        run: python3 tests/SigningCheck/check.py simulator
+      - name: Upload only the offline diagnostic
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          archive: false
+          path: ${{ runner.temp }}/Holygram-Check.ipa
+          if-no-files-found: error
+          retention-days: 5
