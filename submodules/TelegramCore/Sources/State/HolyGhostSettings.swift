@@ -29,7 +29,7 @@ public struct HolyGhostSettings: OptionSet, Sendable {
         return self.contains(.keepMessages) || (wholeChat && self.contains(.keepChats))
     }
 
-    func allowsRead(secret: Bool) -> Bool {
+    public func allowsRead(secret: Bool) -> Bool {
         return secret || !self.contains(.hideReads)
     }
 

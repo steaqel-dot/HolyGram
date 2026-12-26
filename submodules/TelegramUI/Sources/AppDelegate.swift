@@ -236,6 +236,40 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     private var statusBarHost: ApplicationStatusBarHost?
     private let holygramStandalone = Bundle.main.object(forInfoDictionaryKey: "HolygramStandalone") as? Bool == true
     private var holygramStartupFailure: String?
+    private var holygramDidPresentRoot = false
+    private weak var holygramLaunchNotice: UILabel?
+
+    private func holygramRootReady() {
+        self.holygramDidPresentRoot = true
+        self.holygramLaunchNotice?.removeFromSuperview()
+    }
+
+    // Never replace a functioning login screen. Remove the notice as soon as either root appears.
+    private func monitorHolygramLaunch() {
+        guard self.holygramStandalone, !self.holygramDidPresentRoot else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15.0) { [weak self] in
+            guard let self = self, !self.holygramDidPresentRoot, self.holygramStartupFailure == nil,
+                  self.holygramLaunchNotice == nil, let window = self.window else { return }
+            let label = UILabel()
+            let code = self.authContextValue != nil ? "HG-LOGIN" : (self.contextValue != nil ? "HG-CHAT" : "HG-ACCOUNT")
+            label.text = "Holygram · " + code + "\nОткрытие приложения занимает больше времени, чем обычно."
+            label.textColor = .white
+            label.backgroundColor = UIColor(white: 0.12, alpha: 0.92)
+            label.font = .preferredFont(forTextStyle: .footnote)
+            label.textAlignment = .center
+            label.numberOfLines = 0
+            label.isUserInteractionEnabled = false
+            label.translatesAutoresizingMaskIntoConstraints = false
+            window.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.centerXAnchor.constraint(equalTo: window.centerXAnchor),
+                label.centerYAnchor.constraint(equalTo: window.centerYAnchor),
+                label.widthAnchor.constraint(equalTo: window.widthAnchor, multiplier: 0.85),
+                label.heightAnchor.constraint(greaterThanOrEqualToConstant: 92)
+            ])
+            self.holygramLaunchNotice = label
+        }
+    }
 
     private func rejectHolygramLaunch(_ message: String) -> Bool {
         self.holygramStartupFailure = message
@@ -620,7 +654,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         let baseAppBundleId = Bundle.main.bundleIdentifier!
         let appGroupName = "group.\(baseAppBundleId)"
         if self.holygramStandalone && baseAppBundleId != "org.steaqel.HolyGram.Standalone" {
-            return self.rejectHolygramLaunch("HG-ID: Keep the standalone bundle identifier when signing, to preserve isolated account storage.")
+            return self.rejectHolygramLaunch("HG-ID: При подписи изменился идентификатор. Сохраните org.steaqel.HolyGram.Standalone.")
         }
         let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
         self.buildConfig = buildConfig
@@ -654,16 +688,16 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         case .missingAppGroup:
             return self.rejectHolygramLaunch("HG-GROUP: The signing profile does not grant the required App Group. Use a supported profile or the standalone build.")
         case .unexpectedExtensions:
-            return self.rejectHolygramLaunch("HG-EXT: The standalone build must not contain app extensions.")
+            return self.rejectHolygramLaunch("HG-EXT: В этой версии не должно быть расширений.")
         case .missingPrivateKeychain:
-            return self.rejectHolygramLaunch("HG-KEYCHAIN: The signing profile does not grant access to the app's private Keychain.")
+            return self.rejectHolygramLaunch("HG-KEYCHAIN: Профиль подписи не даёт доступ к личной связке ключей. Проверьте профиль и идентификатор приложения.")
         }
         do {
             try PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService, usesPrivateStorage: self.holygramStandalone), privateAccessGroup: {
                 BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
             })
         } catch {
-            return self.rejectHolygramLaunch("HG-PASSCODE: Secure credential storage could not be initialized.")
+            return self.rejectHolygramLaunch("HG-PASSCODE: Не удалось открыть защищённое хранилище.")
         }
         let signatureDict = BuildConfigExtra.signatureDict()
         let languagesCategory = "ios"
@@ -1601,6 +1635,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
 
                     self.mainWindow.debugAction = nil
                     self.mainWindow.viewController = context.rootController
+                    self.holygramRootReady()
                     
                     #if DEBUG
                     if firstTime {
@@ -1699,6 +1734,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 |> deliverOnMainQueue).start(next: { _ in
                     progressDisposable.dispose()
                     self.mainWindow.present(context.rootController, on: .root)
+                    self.holygramRootReady()
                 }))
             } else {
                 authContextReadyDisposable.set(nil)
@@ -2000,6 +2036,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
 
         self.mainWindow?.updateDeviceMetrics()
         self.window?.makeKeyAndVisible()
+        self.monitorHolygramLaunch()
 
         for context in connectionOptions.urlContexts {
             let url = context.url

@@ -60,6 +60,22 @@ jobs:
           xcrun swiftc -warnings-as-errors "$core/State/HolyGhostSettings.swift" tests/HolyGhostTests.swift -o "$RUNNER_TEMP/holyghost-tests"
           "$RUNNER_TEMP/holyghost-tests"
 
+      - name: Check HolyGhost from a separate Swift module
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ghost-api"
+          cd "$RUNNER_TEMP/ghost-api"
+          xcrun swiftc -warnings-as-errors -emit-module -module-name HolyGhostCore "$GITHUB_WORKSPACE/submodules/TelegramCore/Sources/State/HolyGhostSettings.swift" -emit-module-path HolyGhostCore.swiftmodule
+          cat > Client.swift <<'SWIFT'
+          import HolyGhostCore
+          func readGate(_ account: Int64, _ secret: Bool) -> Bool {
+              let settings = HolyGhostSettings.load(account)
+              return settings.allowsRead(secret: secret)
+          }
+          SWIFT
+          xcrun swiftc -typecheck -warnings-as-errors -I . Client.swift
+          xcrun swiftc -frontend -parse "$GITHUB_WORKSPACE/submodules/TelegramUI/Sources/AppDelegate.swift"
+
       - name: Require valid personal Telegram API credentials before compiling
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
@@ -105,6 +121,28 @@ jobs:
               raise SystemExit("Review the updated rules_apple submodule before packaging.")
           rules.write_text(data.replace(match, match.replace("is_device:", "is_device and ctx.file.provisioning_profile:")))
           PY
+
+      - name: Build and validate standalone entitlements before compiling the application
+        run: |
+          set -euo pipefail
+          python3 -u build-system/Make/Make.py build \
+            --configurationPath="$RUNNER_TEMP/iphone.json" \
+            --xcodeManagedCodesigning --configuration=debug_arm64 \
+            --target=//Telegram:TelegramEntitlements \
+            --buildNumber="$GITHUB_RUN_NUMBER" > "$RUNNER_TEMP/entitlements.log" 2>&1
+          # The generated entitlements must request no App Group. Signing still has to grant the private Keychain.
+          entitlements=bazel-bin/Telegram/TelegramEntitlements.entitlements
+          test -s "$entitlements" || { echo "::error::Bazel did not produce the explicit entitlements target"; exit 1; }
+          plutil -lint "$entitlements"
+          python3 - "$entitlements" <<'PYENT'
+          import plistlib, sys
+          with open(sys.argv[1], "rb") as f:
+              entitlements = plistlib.load(f)
+          assert "com.apple.security.application-groups" not in entitlements, "Unexpected App Group entitlement"
+          assert "aps-environment" not in entitlements, "Unexpected push entitlement"
+          if entitlements.get("application-identifier", "").split(".", 1)[-1] != "org.steaqel.HolyGram.Standalone":
+              raise SystemExit("Unexpected standalone application identifier")
+          PYENT
 
       - name: Compile the standalone iOS device target without extensions
         run: |
@@ -153,16 +191,6 @@ jobs:
           require(not any((app / "PlugIns").rglob("*.appex")), "unexpected standalone extensions")
           print("Verified app identity, resources, scene, launch screen and UI framework.")
           PYCHECK
-          # The generated entitlements must request no App Group. Signing still has to grant the private Keychain.
-          entitlements=bazel-bin/Telegram/TelegramEntitlements.entitlements
-          plutil -lint "$entitlements"
-          python3 - "$entitlements" <<'PYENT'
-          import plistlib, sys
-          with open(sys.argv[1], "rb") as f:
-              entitlements = plistlib.load(f)
-          assert "com.apple.security.application-groups" not in entitlements, "Unexpected App Group entitlement"
-          assert "aps-environment" not in entitlements, "Unexpected push entitlement"
-          PYENT
           check_bundle() {
             local bundle="$1" bin
             test ! -f "$bundle/embedded.mobileprovision"
@@ -189,6 +217,36 @@ jobs:
           path: ${{ runner.temp }}/HolyGram-personal.zip
           if-no-files-found: error
           retention-days: 3
+
+      - name: Report source locations only, never private compiler commands
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          for log in ("personal.log", "entitlements.log"):
+              path = root / log
+              if not path.is_file():
+                  continue
+              seen = set()
+              with path.open(errors="replace") as lines:
+                  for line in lines:
+                      hit = re.search(r"(?:^|/)([A-Za-z_][A-Za-z_0-9+.-]{0,90}\.swift):(\d{1,6}):(\d{1,5}): (?:fatal )?error:", line)
+                      if hit:
+                          name, row, col = hit.groups()
+                          if not any(pathlib.Path("submodules").glob("**/" + name)):
+                              continue
+                          tag = next((label for label in ("inaccessible", "cannot find", "ambiguous", "no member", "missing argument", "cannot convert", "invalid redeclaration", "type-check", "unused", "requires explicit") if label in line), "Swift")
+                          seen.add(f"{name}:{row}:{col} ({tag})")
+                      elif "No space left on device" in line:
+                          seen.add("Disk space exhausted")
+                      elif "Undefined symbols for architecture" in line:
+                          seen.add("Linker: unresolved symbols")
+                      if len(seen) >= 15:
+                          break
+              for line in sorted(seen):
+                  print("::error::" + line)
+          PY
 
       - name: Show non-sensitive diagnostics
         if: always()
