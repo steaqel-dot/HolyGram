@@ -14,12 +14,14 @@ public struct PasscodeConfiguration: Equatable, Sendable {
     public let processRole: ProcessRole
     public let biometricKeychainService: String?
     public let keychainScope: String?
+    public let usesPrivateStorage: Bool
 
-    public init(appGroupIdentifier: String, processRole: ProcessRole, biometricKeychainService: String? = nil, keychainScope: String? = nil) {
+    public init(appGroupIdentifier: String, processRole: ProcessRole, biometricKeychainService: String? = nil, keychainScope: String? = nil, usesPrivateStorage: Bool = false) {
         self.appGroupIdentifier = appGroupIdentifier
         self.processRole = processRole
         self.biometricKeychainService = biometricKeychainService
         self.keychainScope = keychainScope
+        self.usesPrivateStorage = usesPrivateStorage
     }
 }
 
@@ -52,6 +54,7 @@ public final class PasscodeEnvironment: @unchecked Sendable {
             return
         }
         guard configuration.processRole != .mainApp || privateAccessGroup != nil else { throw PasscodeError.unavailable }
+        guard !configuration.usesPrivateStorage || configuration.processRole == .mainApp else { throw PasscodeError.unavailable }
         self.configuration = configuration
         self.resolvePrivateAccessGroup = privateAccessGroup
     }
@@ -71,8 +74,14 @@ public final class PasscodeEnvironment: @unchecked Sendable {
 
     public func sharedAccessGroup() throws -> String {
         self.mutex.lock()
-        defer { self.mutex.unlock() }
-        guard let configuration = self.configuration else { throw PasscodeError.unavailable }
+        let configuration = self.configuration
+        self.mutex.unlock()
+        guard let configuration else { throw PasscodeError.unavailable }
+        // Only an explicitly standalone main app uses the private keychain.
+        // The privateAccessGroup method retains its original validation and access controls.
+        if configuration.usesPrivateStorage {
+            return try self.privateAccessGroup()
+        }
         return configuration.appGroupIdentifier
     }
 

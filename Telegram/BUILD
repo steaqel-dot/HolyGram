@@ -544,12 +544,17 @@ siri_fragment = "" if not telegram_enable_siri else """
 <true/>
 """
 
-aps_fragment = "" if telegram_aps_environment == "" else """
+holygram_standalone = telegram_bundle_id == "org.steaqel.HolyGram.Standalone"
+
+aps_fragment = "" if telegram_aps_environment == "" or holygram_standalone else """
 <key>aps-environment</key>
 <string>{telegram_aps_environment}</string>
 """.format(telegram_aps_environment=telegram_aps_environment)
 
 app_groups_fragment = """
+    <key>application-identifier</key>
+    <string>{telegram_team_id}.{telegram_bundle_id}</string>
+""".format(telegram_team_id = telegram_team_id, telegram_bundle_id = telegram_bundle_id) if holygram_standalone else """
     <key>com.apple.security.application-groups</key>
     <array>
         <string>group.{telegram_bundle_id}</string>
@@ -1804,6 +1809,8 @@ plist_fragment(
     <string>en</string>
     <key>CFBundleDisplayName</key>
     <string>Holygram</string>
+    <key>HolygramStandalone</key>
+    <{standalone_flag}/>
     <key>CFBundleIdentifier</key>
     <string>{telegram_bundle_id}</string>
     <key>CFBundleName</key>
@@ -1917,8 +1924,7 @@ plist_fragment(
         <string>audio</string>
         <string>fetch</string>
         <string>location</string>
-        <string>remote-notification</string>
-        <string>voip</string>
+        {push_background_modes}
         <string>processing</string>
         <string>screen-capture</string>
     </array>
@@ -1984,6 +1990,8 @@ plist_fragment(
     <true/>
     """.format(
         telegram_bundle_id = telegram_bundle_id,
+        standalone_flag = "true" if holygram_standalone else "false",
+        push_background_modes = "" if holygram_standalone else "<string>remote-notification</string><string>voip</string>",
     )
 )
 
@@ -2068,7 +2076,7 @@ ios_application(
     strings = [
         ":AppStringResources",
     ],
-    extensions = select({
+    extensions = [] if holygram_standalone else select({
         ":disableExtensionsSetting": [],
         "//conditions:default": [
             ":ShareExtension",

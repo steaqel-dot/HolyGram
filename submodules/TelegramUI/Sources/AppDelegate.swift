@@ -1,4 +1,5 @@
 import UIKit
+import Security
 import SwiftSignalKit
 import Display
 import TelegramCore
@@ -233,6 +234,61 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     var nativeWindow: (UIWindow & WindowHost)?
     var mainWindow: Window1!
     private var statusBarHost: ApplicationStatusBarHost?
+    private let holygramStandalone = Bundle.main.object(forInfoDictionaryKey: "HolygramStandalone") as? Bool == true
+    private var holygramStartupFailure: String?
+
+    private func rejectHolygramLaunch(_ message: String) -> Bool {
+        self.holygramStartupFailure = message
+        NSLog("Holygram startup: %@", message)
+        return true
+    }
+
+    private func showHolygramStartupFailure(_ message: String, scene: UIWindowScene) {
+        let controller = UIViewController()
+        controller.view.backgroundColor = .systemBackground
+        let title = UILabel()
+        title.text = "Holygram"
+        title.font = .preferredFont(forTextStyle: .largeTitle)
+        title.textAlignment = .center
+        let explanation = UILabel()
+        explanation.text = message
+        explanation.font = .preferredFont(forTextStyle: .body)
+        explanation.textAlignment = .center
+        explanation.numberOfLines = 0
+        let stack = UIStackView(arrangedSubviews: [title, explanation])
+        stack.axis = .vertical
+        stack.spacing = 20.0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        controller.view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerYAnchor.constraint(equalTo: controller.view.safeAreaLayoutGuide.centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: controller.view.safeAreaLayoutGuide.leadingAnchor, constant: 28.0),
+            stack.trailingAnchor.constraint(equalTo: controller.view.safeAreaLayoutGuide.trailingAnchor, constant: -28.0)
+        ])
+        if let window = self.window {
+            window.windowScene = scene
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+        }
+    }
+
+    private func holygramPrivateKeychainAvailable(_ group: String) -> Bool {
+        // Check actual signing rights, not just the compiled entitlement template.
+        // A unique temporary entry is isolated from all account and passcode data.
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "org.steaqel.holygram.launch-check",
+            kSecAttrAccount as String: UUID().uuidString,
+            kSecAttrAccessGroup as String: group,
+            kSecAttrSynchronizable as String: false
+        ]
+        var insert = query
+        insert[kSecValueData as String] = Data([1])
+        insert[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let status = SecItemAdd(insert as CFDictionary, nil)
+        guard status == errSecSuccess else { return false }
+        return SecItemDelete(query as CFDictionary) == errSecSuccess
+    }
     private var dataImportSplash: LegacyDataImportSplash?
     private var memoryUsageOverlayView: UILabel?
     
@@ -308,7 +364,9 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         let appGroupName = "group.\(baseAppBundleId)"
 
         let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
-        configuration.sharedContainerIdentifier = appGroupName
+        if !self.holygramStandalone {
+            configuration.sharedContainerIdentifier = appGroupName
+        }
         configuration.isDiscretionary = false
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
         self.urlSessions.append(session)
@@ -561,17 +619,53 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         
         let baseAppBundleId = Bundle.main.bundleIdentifier!
         let appGroupName = "group.\(baseAppBundleId)"
-        try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), privateAccessGroup: {
-            BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
-        })
-        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
-        
+        if self.holygramStandalone && baseAppBundleId != "org.steaqel.HolyGram.Standalone" {
+            return self.rejectHolygramLaunch("HG-ID: Keep the standalone bundle identifier when signing, to preserve isolated account storage.")
+        }
         let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
         self.buildConfig = buildConfig
-        let signatureDict = BuildConfigExtra.signatureDict()
-        
         let apiId: Int32 = buildConfig.apiId
         let apiHash: String = buildConfig.apiHash
+        guard HolygramLaunchPolicy.validTelegramCredentials(apiId: apiId, apiHash: apiHash) else {
+            return self.rejectHolygramLaunch("HG-API: This build has no valid Telegram API configuration. Use the personal build.")
+        }
+
+        let maybeAppGroupUrl = self.holygramStandalone ? nil : FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
+        let extensions = Bundle.main.builtInPlugInsURL.flatMap { try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil) } ?? []
+        let privateGroup = BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
+        let privateKeychainAvailable = self.holygramStandalone && (privateGroup.map { self.holygramPrivateKeychainAvailable($0) } ?? false)
+        let storage = HolygramLaunchPolicy.storage(standalone: self.holygramStandalone, hasExtensions: extensions.contains { $0.pathExtension == "appex" }, hasAppGroup: maybeAppGroupUrl != nil, hasPrivateKeychain: privateKeychainAvailable)
+        let appGroupUrl: URL
+        switch storage {
+        case .sharedContainer:
+            guard let url = maybeAppGroupUrl else {
+                return self.rejectHolygramLaunch("HG-GROUP: The signing profile does not grant the required App Group.")
+            }
+            appGroupUrl = url
+        case .privateContainer:
+            do {
+                let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                let directory = support.appendingPathComponent("HolygramStandalone", isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+                appGroupUrl = directory
+            } catch {
+                return self.rejectHolygramLaunch("HG-STORAGE: The private application storage is unavailable.")
+            }
+        case .missingAppGroup:
+            return self.rejectHolygramLaunch("HG-GROUP: The signing profile does not grant the required App Group. Use a supported profile or the standalone build.")
+        case .unexpectedExtensions:
+            return self.rejectHolygramLaunch("HG-EXT: The standalone build must not contain app extensions.")
+        case .missingPrivateKeychain:
+            return self.rejectHolygramLaunch("HG-KEYCHAIN: The signing profile does not grant access to the app's private Keychain.")
+        }
+        do {
+            try PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService, usesPrivateStorage: self.holygramStandalone), privateAccessGroup: {
+                BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
+            })
+        } catch {
+            return self.rejectHolygramLaunch("HG-PASSCODE: Secure credential storage could not be initialized.")
+        }
+        let signatureDict = BuildConfigExtra.signatureDict()
         let languagesCategory = "ios"
         
         let autolockDeadine: Signal<Int32?, NoError>
@@ -687,10 +781,6 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             networkEngineFactory: RustNetworkEngineFactory()
         )
         
-        guard let appGroupUrl = maybeAppGroupUrl else {
-            self.mainWindow?.presentNative(UIAlertController(title: nil, message: "Error 2", preferredStyle: .alert))
-            return true
-        }
         
         var isDebugConfiguration = false
         #if DEBUG
@@ -717,7 +807,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         } else {
             rootPath = rootPathForBasePath(appGroupUrl.path)
         }
-        if !isUITest {
+        if !isUITest && !self.holygramStandalone {
             performAppGroupUpgrades(appGroupPath: appGroupUrl.path, rootPath: rootPath)
         }
         
@@ -751,13 +841,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         }
         
         if !writeAbilityTestSuccess {
-            let alertController = UIAlertController(title: nil, message: "The device does not have sufficient free space.", preferredStyle: .alert)
-            alertController.addAction(UIAlertAction(title: "OK", style: .default, handler: { _ in
-                preconditionFailure()
-            }))
-            self.mainWindow?.presentNative(alertController)
-            
-            return true
+            return self.rejectHolygramLaunch("HG-DISK: The device does not have sufficient writable space.")
         }
         
         let legacyLogs: [String] = [
@@ -1099,12 +1183,14 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             return true
         }
 
-        let pushRegistry = PKPushRegistry(queue: .main)
-        if #available(iOS 9.0, *) {
-            pushRegistry.desiredPushTypes = Set([.voIP])
+        if !self.holygramStandalone {
+            let pushRegistry = PKPushRegistry(queue: .main)
+            if #available(iOS 9.0, *) {
+                pushRegistry.desiredPushTypes = Set([.voIP])
+            }
+            self.pushRegistry = pushRegistry
+            pushRegistry.delegate = self
         }
-        self.pushRegistry = pushRegistry
-        pushRegistry.delegate = self
 
         self.accountManagerState = extractAccountManagerState(records: accountManager._internalAccountRecordsSync())
         let _ = (accountManager.accountRecords()
@@ -1135,7 +1221,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             })
             
             var setPresentationCall: ((PresentationCall?) -> Void)?
-            let sharedContext = SharedAccountContextImpl(mainWindow: self.mainWindow, sharedContainerPath: legacyBasePath, basePath: rootPath, encryptionParameters: encryptionParameters, accountManager: accountManager, appLockContext: appLockContext, notificationController: nil, applicationBindings: applicationBindings, initialPresentationDataAndSettings: initialPresentationDataAndSettings, networkArguments: networkArguments, hasInAppPurchases: buildConfig.isAppStoreBuild && buildConfig.apiId == 1, rootPath: rootPath, legacyBasePath: legacyBasePath, apsNotificationToken: self.notificationTokenPromise.get() |> map(Optional.init), voipNotificationToken: self.voipTokenPromise.get() |> map(Optional.init), firebaseSecretStream: self.firebaseSecretStream.get(), setNotificationCall: { call in
+            let sharedContext = SharedAccountContextImpl(mainWindow: self.mainWindow, sharedContainerPath: legacyBasePath, basePath: rootPath, encryptionParameters: encryptionParameters, accountManager: accountManager, appLockContext: appLockContext, notificationController: nil, applicationBindings: applicationBindings, initialPresentationDataAndSettings: initialPresentationDataAndSettings, networkArguments: networkArguments, hasInAppPurchases: buildConfig.isAppStoreBuild && buildConfig.apiId == 1, rootPath: rootPath, legacyBasePath: legacyBasePath, apsNotificationToken: self.holygramStandalone ? .single(nil) : (self.notificationTokenPromise.get() |> map(Optional.init)), voipNotificationToken: self.holygramStandalone ? .single(nil) : (self.voipTokenPromise.get() |> map(Optional.init)), firebaseSecretStream: self.firebaseSecretStream.get(), setNotificationCall: { call in
                 setPresentationCall?(call)
             }, navigateToChat: { accountId, peerId, messageId, alwaysKeepMessageId in
                 self.openChatWhenReady(accountId: accountId, peerId: peerId, threadId: nil, messageId: messageId, storyId: nil, alwaysKeepMessageId: alwaysKeepMessageId)
@@ -1776,7 +1862,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             })
         }
         
-        if #available(iOS 12.0, *) {
+        if #available(iOS 12.0, *), !self.holygramStandalone {
             UIApplication.shared.registerForRemoteNotifications()
         }
         
@@ -1885,6 +1971,10 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     }
 
     func attach(scene: UIWindowScene, connectionOptions: UIScene.ConnectionOptions) {
+        if let message = self.holygramStartupFailure {
+            self.showHolygramStartupFailure(message, scene: scene)
+            return
+        }
         self.statusBarHost?.scene = scene
         self.window?.windowScene = scene
 
@@ -2134,6 +2224,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     }
 
     func handleWillResignActive() {
+        guard self.holygramStartupFailure == nil else { return }
         self.isActiveValue = false
         self.isActivePromise.set(false)
         self.clearNotificationsManager?.commitNow()
@@ -2161,6 +2252,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     }
 
     func handleDidEnterBackground() {
+        guard self.holygramStartupFailure == nil else { return }
         let _ = (self.sharedContextPromise.get()
         |> take(1)
         |> deliverOnMainQueue).start(next: { sharedApplicationContext in
@@ -2209,6 +2301,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     }
 
     func handleWillEnterForeground() {
+        guard self.holygramStartupFailure == nil else { return }
         self.chatReadHold.willEnterForeground()
         
         if self.isActiveValue {
@@ -2243,6 +2336,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     }
 
     func handleDidBecomeActive() {
+        guard self.holygramStartupFailure == nil else { return }
         self.isInForegroundValue = true
         self.isInForegroundPromise.set(true)
         self.isActiveValue = true
@@ -3375,6 +3469,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     }
     
     func requestNotificationTokenInvalidation() {
+        guard !self.holygramStandalone else { return }
         UIApplication.shared.unregisterForRemoteNotifications()
         DispatchQueue.main.asyncAfter(deadline: DispatchTime.now() + 1.0, execute: {
             UIApplication.shared.registerForRemoteNotifications()
@@ -3382,6 +3477,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     }
     
     private func registerForNotifications(context: AccountContextImpl, authorize: Bool = true, completion: @escaping (Bool) -> Void = { _ in }) {
+        guard !self.holygramStandalone else { completion(false); return }
         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
         let _ = (context.sharedContext.accountManager.transaction { transaction -> Bool in
             let settings = transaction.getSharedData(ApplicationSpecificSharedDataKeys.inAppNotificationSettings)?.get(InAppNotificationSettings.self) ?? InAppNotificationSettings.defaultSettings

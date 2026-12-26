@@ -1,0 +1,165 @@
+name: Holygram · standalone personal iPhone
+on:
+  push:
+    branches: [fix/holygram-launch]
+
+permissions:
+  contents: read
+
+jobs:
+  iphone:
+    if: github.actor == github.repository_owner
+    runs-on: xcode-27
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Select the project Xcode and prepare unsigned device settings
+        run: |
+          version=$(plutil -extract xcode raw versions.json)
+          export DEVELOPER_DIR="/Applications/Xcode_${version}.app/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          test "$(uname -m)" = arm64
+          df -h .
+          # Bootstrap only; the next step requires real credentials before compilation.
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          config = json.loads(Path("build-system/template_minimal_development_configuration.json").read_text())
+          config.update(bundle_id="org.steaqel.HolyGram.Standalone", api_id="0",
+                        api_hash="0" * 32, team_id="0000000000",
+                        app_specific_url_scheme="holygram")
+          (Path(os.environ["RUNNER_TEMP"]) / "iphone.json").write_text(json.dumps(config))
+          PY
+          cat >> "$HOME/.bazelrc" <<'BAZEL'
+          startup --host_jvm_args=-Xmx2304m
+          build --//Telegram:disableProvisioningProfiles
+          build --features=disable_legacy_signing
+          build --jobs=3
+          build --worker_max_instances=2
+          build --show_progress_rate_limit=30
+          BAZEL
+
+      - name: Require valid personal Telegram API credentials before compiling
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          HOLYGRAM_ARCHIVE_PASSWORD: ${{ secrets.HOLYGRAM_ARCHIVE_PASSWORD }}
+        run: python3 .github/scripts/iphone_api.py configure
+
+      - name: Verify startup policy
+        run: |
+          xcrun swiftc submodules/TelegramUI/Sources/HolygramLaunchPolicy.swift tests/HolygramLaunchPolicyTests.swift -o "$RUNNER_TEMP/launch-policy-test"
+          "$RUNNER_TEMP/launch-policy-test"
+          python3 .github/scripts/iphone_api.py test
+
+      - name: Run HolyVisual tests and compile PIN implementation
+        run: |
+          xcrun swiftc submodules/AccountContext/Sources/HolyVisual.swift tests/HolyVisualTests.swift -o "$RUNNER_TEMP/holyvisual-test"
+          "$RUNNER_TEMP/holyvisual-test"
+          xcrun swiftc -typecheck submodules/TelegramUI/Sources/HolyLockPIN.swift
+
+      - name: Check HolyVoice processing
+        run: python3 tests/test_holyvoice.py
+
+      - name: Fetch pinned submodules
+        run: |
+          git submodule update --init --recursive --depth=1 --jobs=4
+          git submodule status --recursive > "$RUNNER_TEMP/submodules.txt"
+          cat "$RUNNER_TEMP/submodules.txt"
+          if grep -Eq '^[-+U]' "$RUNNER_TEMP/submodules.txt"; then exit 1; fi
+          df -h .
+
+      - name: Omit missing provisioning profiles from the unsigned archive
+        run: |
+          # In this temporary checkout only, don't embed a profile if Bazel has none.
+          # Signed builds keep the standard rules. This IPA cannot be installed as-is.
+          python3 - <<'PY'
+          from pathlib import Path
+          rules = Path("build-system/bazel-rules/rules_apple/apple/internal/ios_rules.bzl")
+          data = rules.read_text()
+          match = ("if platform_prerequisites.platform.is_device:\n"
+                   "        processor_partials.append(\n"
+                   "            partials.provisioning_profile_partial(")
+          if data.count(match) != 6:
+              raise SystemExit("Review the updated rules_apple submodule before packaging.")
+          rules.write_text(data.replace(match, match.replace("is_device:", "is_device and ctx.file.provisioning_profile:")))
+          PY
+
+      - name: Compile the standalone iOS device target without extensions
+        run: |
+          set -euo pipefail
+          python3 -u build-system/Make/Make.py build \
+            --configurationPath="$RUNNER_TEMP/iphone.json" \
+            --xcodeManagedCodesigning --configuration=debug_arm64 \
+            --buildNumber="$GITHUB_RUN_NUMBER" > "$RUNNER_TEMP/personal.log" 2>&1
+
+      - name: Verify the IPA, startup configuration, resources and standalone packaging
+        run: |
+          set -euo pipefail
+          archive=bazel-bin/Telegram/Telegram.ipa
+          test -s "$archive"
+          out="$RUNNER_TEMP/ipa-check"
+          mkdir -p "$out"
+          ditto -x -k "$archive" "$out"
+          app="$out/Payload/Telegram.app"
+          plist="$app/Info.plist"
+          plutil -lint "$plist"
+          test "$(plutil -extract CFBundleDisplayName raw "$plist")" = Holygram
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = org.steaqel.HolyGram.Standalone
+          test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$plist")" = HolyGram
+          test -s "$app/Assets.car"
+          test "$(plutil -extract HolygramStandalone raw "$plist")" = true
+          test "$(plutil -extract UILaunchStoryboardName raw "$plist")" = LaunchScreen
+          test "$(plutil -extract UIApplicationSceneManifest.UISceneConfigurations.UIWindowSceneSessionRoleApplication.0.UISceneDelegateClassName raw "$plist")" = SceneDelegate
+          test -n "$(find "$app" \( -name LaunchScreen.nib -o -name LaunchScreen.storyboardc \) -print -quit)"
+          test -d "$app/Frameworks/TelegramUI.framework"
+          if [[ -d "$app/PlugIns" ]] && [[ -n "$(find "$app/PlugIns" -name '*.appex' -print -quit)" ]]; then
+            echo 'Standalone package unexpectedly contains extensions.'; exit 1
+          fi
+          # The generated entitlements must request no App Group. Signing still has to grant the private Keychain.
+          entitlements=bazel-bin/Telegram/TelegramEntitlements.entitlements
+          plutil -lint "$entitlements"
+          python3 - "$entitlements" <<'PYENT'
+          import plistlib, sys
+          with open(sys.argv[1], "rb") as f:
+              entitlements = plistlib.load(f)
+          assert "com.apple.security.application-groups" not in entitlements
+          assert "aps-environment" not in entitlements
+          PYENT
+          check_bundle() {
+            local bundle="$1" bin
+            test ! -f "$bundle/embedded.mobileprovision"
+            bin="$bundle/$(plutil -extract CFBundleExecutable raw "$bundle/Info.plist")"
+            xcrun lipo -verify_arch arm64 "$bin"
+            xcrun vtool -arch arm64 -show-build "$bin" | tee "$RUNNER_TEMP/platform.txt"
+            grep -Eq 'platform[[:space:]]+IOS[[:space:]]*$' "$RUNNER_TEMP/platform.txt"
+            echo "Verified iOS arm64: $(basename "$bundle")"
+          }
+          check_bundle "$app"
+          cp "$archive" "$RUNNER_TEMP/HolyGram-unsigned.ipa"
+          shasum -a 256 "$RUNNER_TEMP/HolyGram-unsigned.ipa" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Standalone personal IPA; no app-group-dependent extensions or push. Signing and on-device launch validation are still required.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Encrypt the personal archive
+        env:
+          HOLYGRAM_ARCHIVE_PASSWORD: ${{ secrets.HOLYGRAM_ARCHIVE_PASSWORD }}
+        run: python3 .github/scripts/iphone_api.py protect
+
+      - name: Upload only the encrypted personal archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          archive: false
+          path: ${{ runner.temp }}/HolyGram-personal.zip
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Show non-sensitive diagnostics
+        if: always()
+        run: df -h .
