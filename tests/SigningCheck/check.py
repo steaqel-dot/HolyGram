@@ -67,7 +67,7 @@ def build(work, simulator):
     run("xcrun", "--sdk", sdk, "swiftc", "-target", target, "-sdk", sdk_path,
         "-Osize", *SOURCES, HERE / "Phone.swift", "-framework", "UIKit", "-framework", "Security",
         *options, "-o", binary)
-    run("xcrun", "lipo", "-verify_arch", "arm64", binary)
+    run("xcrun", "lipo", binary, "-verify_arch", "arm64")
     expected = "IOSSIMULATOR" if simulator else "IOS"
     assert re.search(r"platform\s+" + expected + r"\s*$", run("xcrun", "vtool", "-show-build", binary), re.M)
     if simulator:
