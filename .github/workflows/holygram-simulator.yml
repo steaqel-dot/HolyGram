@@ -52,6 +52,10 @@ jobs:
           xcrun simctl list runtimes available
           python3 -m py_compile tests/holygram_simulator_launch.py
 
+      - name: Check screen capture and Vision on the same single-display simulator before compilation
+        timeout-minutes: 19
+        run: python3 -u tests/holygram_simulator_launch.py --preflight "$RUNNER_TEMP/read-screen"
+
       - name: Fetch pinned submodules
         run: |
           git submodule update --init --recursive --depth=1 --jobs=4
