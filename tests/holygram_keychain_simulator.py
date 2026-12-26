@@ -6,6 +6,7 @@ import plistlib
 import subprocess
 import sys
 import tempfile
+import time
 
 BUNDLE = "org.steaqel.HolyGram.Standalone"
 CORE = Path("submodules/PasscodeCore/Sources")
@@ -57,7 +58,7 @@ def build(work, files, sdk, app=None):
     run(*swift, obj, "-framework", "Security", "-framework", "UIKit",
         "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements",
         "-Xlinker", entitlement, "-o", app / "Smoke")
-    run("codesign", "--force", "--sign", "-", app)
+    run("codesign", "--force", "--sign", "-", "--entitlements", entitlement, app)
 
 
 def main(work):
@@ -82,10 +83,18 @@ def main(work):
         run("xcrun", "simctl", "bootstatus", udid, "-b", timeout=480)
         print("Booted. Installing storage test app.", flush=True)
         run("xcrun", "simctl", "install", udid, app, timeout=300)
-        for mode in ("--first", "--reopen"):
-            output = run("xcrun", "simctl", "launch", "--console", udid, BUNDLE, mode, timeout=120)
-            if "HG_SMOKE_OK" not in output:
-                raise RuntimeError("Simulator storage check failed " + mode)
+        result = Path(run("xcrun", "simctl", "get_app_container", udid, BUNDLE, "data")) / "Documents/result"
+        for mode, expected in (("--first", "created"), ("--reopen", "reopened")):
+            result.unlink(missing_ok=True)
+            run("xcrun", "simctl", "launch", "--terminate-running-process", udid, BUNDLE, mode, timeout=120)
+            deadline = time.monotonic() + 75
+            while True:
+                stage = result.read_text() if result.is_file() else "no result"
+                if stage == expected:
+                    break
+                if stage.startswith("failure") or time.monotonic() > deadline:
+                    raise RuntimeError("Simulator storage check failed " + mode + " at " + stage)
+                time.sleep(0.5)
             print("Verified iOS Simulator storage", runtime, mode, flush=True)
     finally:
         try:
