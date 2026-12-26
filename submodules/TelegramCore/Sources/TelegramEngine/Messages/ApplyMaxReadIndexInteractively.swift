@@ -31,7 +31,8 @@ func _internal_applyMaxReadIndexInteractively(postbox: Postbox, stateManager: Ac
 /// intent - can say it did nothing rather than claim success.
 func _internal_applyMaxReadMessageIdInteractively(postbox: Postbox, stateManager: AccountStateManager, messageId: MessageId) -> Signal<Bool, NoError> {
     return postbox.transaction { transaction -> Bool in
-        guard messageId.peerId.namespace != Namespaces.Peer.SecretChat else {
+        guard messageId.peerId.namespace != Namespaces.Peer.SecretChat,
+              !HolyGhostSettings.load(stateManager.accountPeerId.toInt64()).contains(.hideReads) else {
             return false
         }
         // A channel the account is not a member of has no read state to apply to.
@@ -47,7 +48,9 @@ func _internal_applyMaxReadMessageIdInteractively(postbox: Postbox, stateManager
 func _internal_applyMaxReadIndexInteractively(transaction: Transaction, stateManager: AccountStateManager, index: MessageIndex) {
     // A channel the account is not a member of has no read state on the server
     // (NonMemberChannelReadState.swift): nothing moves locally and no push is queued.
-    guard peerKeepsReadState(transaction.getPeer(index.id.peerId)) else {
+    // Do not enqueue a delayed cloud read or acknowledge a push that never happened.
+    guard HolyGhostSettings.load(stateManager.accountPeerId.toInt64()).allowsRead(secret: index.id.peerId.namespace == Namespaces.Peer.SecretChat),
+          peerKeepsReadState(transaction.getPeer(index.id.peerId)) else {
         return
     }
     let messageIds = transaction.applyInteractiveReadMaxIndex(index)

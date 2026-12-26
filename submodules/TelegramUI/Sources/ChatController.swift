@@ -6936,9 +6936,14 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
 
         
         // `chatReadsHeld`: the app is opening a tapped notification, which may be for another chat.
+        let secretHistory = self.chatLocation.peerId?.namespace == Namespaces.Peer.SecretChat
+        let allowedHistory = combineLatest(self.canReadHistory.get(), HolyGhostSettings.updates(context.account.peerId.toInt64()))
+        |> map { enabled, settings in
+            return enabled && settings.allowsRead(secret: secretHistory)
+        }
         self.canReadHistoryDisposable = (combineLatest(
             context.sharedContext.applicationBindings.applicationInForeground,
-            self.canReadHistory.get(),
+            allowedHistory,
             self.hasBrowserOrAppInFront.get(),
             context.sharedContext.applicationBindings.chatReadsHeld
         ) |> map { inForeground, globallyEnabled, hasBrowserOrWebAppInFront, chatReadsHeld in

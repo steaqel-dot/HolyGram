@@ -144,6 +144,15 @@ private func actionFromActivity(_ activity: PeerInputActivity?) -> Api.SendMessa
 private func requestActivity(postbox: Postbox, network: Network, accountPeerId: PeerId, peerId: PeerId, threadId: Int64?, activity: PeerInputActivity?) -> Signal<Void, NoError> {
     return postbox.transaction { transaction -> Signal<Void, NoError> in
         if let peer = transaction.getPeer(peerId) {
+            // Let cancellation and call activity through even while composing privately.
+            if let activity = activity, HolyGhostSettings.load(accountPeerId.toInt64()).contains(.hideTyping) {
+                switch activity {
+                case .speakingInGroupCall, .playingGame, .interactingWithEmoji, .seeingEmojiInteraction:
+                    break
+                default:
+                    return .complete()
+                }
+            }
             if peerId == accountPeerId {
                 return .complete()
             }

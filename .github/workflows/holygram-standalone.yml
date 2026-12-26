@@ -46,6 +46,20 @@ jobs:
           build --show_progress_rate_limit=30
           BAZEL
 
+      - name: Parse HolyGhost sources and run account, privacy and retention tests
+        run: |
+          set -euo pipefail
+          core=submodules/TelegramCore/Sources
+          ui=submodules/TelegramUI
+          xcrun swiftc -frontend -parse \
+            "$core"/State/{HolyGhostSettings,HolyGhostSignals}.swift "$core"/State/Sync/{HolyGhostArchive,StateReplay+Messages}.swift \
+            "$core"/Account/Account.swift "$core"/State/ManagedLocalInputActivities.swift \
+            "$core"/TelegramEngine/Messages/{ApplyMaxReadIndexInteractively,ReplyThreadHistory}.swift \
+            "$ui"/Sources/ChatController.swift \
+            "$ui"/Components/PeerInfo/PeerInfoScreen/Sources/{HolyGhostController,HolyModController,PeerInfoSettingsItems}.swift
+          xcrun swiftc -warnings-as-errors "$core/State/HolyGhostSettings.swift" tests/HolyGhostTests.swift -o "$RUNNER_TEMP/holyghost-tests"
+          "$RUNNER_TEMP/holyghost-tests"
+
       - name: Require valid personal Telegram API credentials before compiling
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}

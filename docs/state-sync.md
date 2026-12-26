@@ -26,6 +26,28 @@ C1-C9 and D1-D5 as TASK ids (`followups.md` cites them as "follow-up plan C1"), 
 are the follow-up plan's owner decisions; those are not the audit's issue ids. The fixes plan's ids (C2, C3, C11, ...)
 are the audit's.
 
+## Holygram · per-account privacy and local deletion copies
+
+All HolyGhost flags default to off. The chat read gate and the interactive read entry points
+skip automatic non-secret reads before they mutate Postbox. No fake server acknowledgement or
+new retry is generated. Explicit mark-read commands, previous pending operations, media play
+receipts and other clients are separate. The account continues syncing while the outgoing
+presence is suppressed. The local activity manager still forwards cancellation and call activity.
+
+During incoming replay, HolyGhostArchive reads eligible cached rows before global-id, peer-id,
+range deletions or replacement by a history-cleared action. The normal deletion (including
+counters, holes, notifications and recent-delete tracking) still runs. Plain local copies use
+fresh Local ids with no outgoing actions or global ids. An empty or cleared cloud history
+is determined per peer; retain individual messages too for clears delivered in multiple batches.
+No secret, expiring, protected, paid-media or ephemeral rows. Manual local erasure still works.
+The client cannot reconstruct unfetched messages or guarantee availability of media after eviction.
+
+On two test accounts verify normal reads with the switches off, the unread badge and absence of
+outgoing typing when enabled, foreground/background status, and updates across account switches.
+Delete a text, a photo, an entire dialog and a timed message remotely. Only eligible cached
+items should remain, once and marked, surviving a restart. Delete a local copy and ensure
+it stays gone after another sync. Check the chat list, locked chats and a thread separately.
+
 ## File layout
 
 `Sources/State/` (state sync's files only):

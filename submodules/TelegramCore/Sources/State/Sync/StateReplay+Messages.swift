@@ -128,6 +128,16 @@ extension ReplayContext {
             }
         }
 
+        // A history-cleared service row can be delivered as a store or an edit.
+        let clearIds = messages.compactMap { item -> MessageId? in
+            guard case let .Id(id) = item.id, item.media.contains(where: holyGhostClearAction) else { return nil }
+            return id
+        }
+        if !clearIds.isEmpty {
+            var archived = HolyGhostArchive(account: accountPeerId)
+            archived.capture(clearIds, transaction: transaction)
+            archived.restore(in: transaction, cleared: true)
+        }
         let _ = transaction.addMessages(messages, location: location)
         if atTheTop {
             for message in messages {
@@ -326,13 +336,18 @@ extension ReplayContext {
     
     func applyDeleteMessagesWithGlobalIds(_ ids: [Int32]) {
         // An id that names no stored message names no chat: the counters that could count it are forgotten.
-        let attributed = transaction.messageIdsForGlobalIds(ids).count
+        let resolved = transaction.messageIdsForGlobalIds(ids)
+        let attributed = resolved.count
+        var archived = HolyGhostArchive(account: accountPeerId)
+        archived.capture(resolved, transaction: transaction)
         var resourceIds: [MediaResourceId] = []
         transaction.deleteMessagesWithGlobalIds(ids, forEachMedia: { media in
             addMessageMediaResourceIdsToRemove(media: media, resourceIds: &resourceIds)
         })
-        if !resourceIds.isEmpty {
-            let _ = mediaBox.removeCachedResources(Array(Set(resourceIds)), force: true).start()
+        let retained = archived.restore(in: transaction)
+        let removable = Set(resourceIds).subtracting(retained)
+        if !removable.isEmpty {
+            let _ = mediaBox.removeCachedResources(Array(removable), force: true).start()
         }
         deletedMessageIds.append(contentsOf: ids.map { .global($0) })
         if attributed < Set(ids).count {
@@ -341,9 +356,12 @@ extension ReplayContext {
     }
     
     func applyDeleteMessages(_ ids: [MessageId]) {
+        var archived = HolyGhostArchive(account: accountPeerId)
+        archived.capture(ids, transaction: transaction)
         _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: ids, manualAddMessageThreadStatsDifference: { id, add, remove in
             self.addMessageThreadStatsDifference(threadKey: id, remove: remove, addedMessagePeer: nil, addedMessageId: nil, isOutgoing: false)
         })
+        archived.restore(in: transaction)
         deletedMessageIds.append(contentsOf: ids.map { .messageId($0) })
     }
     
@@ -352,15 +370,25 @@ extension ReplayContext {
             updatePeerChatInclusionWithMinTimestamp(transaction: transaction, id: id.peerId, minTimestamp: message.timestamp, forceRootGroupIfNotExists: false)
         }
         var resourceIds: [MediaResourceId] = []
+        var archived = HolyGhostArchive(account: accountPeerId)
+        archived.captureRange(through: id, transaction: transaction)
         transaction.deleteMessagesInRange(peerId: id.peerId, namespace: id.namespace, minId: 1, maxId: id.id, forEachMedia: { media in
             addMessageMediaResourceIdsToRemove(media: media, resourceIds: &resourceIds)
         })
-        if !resourceIds.isEmpty {
-            let _ = mediaBox.removeCachedResources(Array(Set(resourceIds)), force: true).start()
+        let retained = archived.restore(in: transaction)
+        let removable = Set(resourceIds).subtracting(retained)
+        if !removable.isEmpty {
+            let _ = mediaBox.removeCachedResources(Array(removable), force: true).start()
         }
     }
     
     func applyEditMessage(_ id: MessageId, _ message: StoreMessage) {
+        // Some clears replace the last regular message with a historyCleared action.
+        if message.media.contains(where: holyGhostClearAction) {
+            var archived = HolyGhostArchive(account: accountPeerId)
+            archived.capture([id], transaction: transaction)
+            archived.restore(in: transaction, cleared: true)
+        }
         var generatedEvent: (reactionAuthor: Peer, reaction: MessageReaction.Reaction, message: Message, timestamp: Int32)?
         transaction.updateMessage(id, update: { previousMessage in
             let peers: [PeerId:Peer] = previousMessage.peers.reduce([:], { current, value in

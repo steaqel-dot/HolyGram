@@ -180,6 +180,9 @@ private class ReplyThreadHistoryContextImpl {
     }
 
     func applyMaxReadIndex(messageIndex: MessageIndex) {
+        guard !HolyGhostSettings.load(self.account.peerId.toInt64()).contains(.hideReads) else {
+            return
+        }
         let peerId = self.peerId
         let threadId = self.threadId
         

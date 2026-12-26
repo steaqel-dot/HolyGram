@@ -369,7 +369,7 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
     
     items[.holyMod]!.append(PeerInfoScreenDisclosureItem(id: 0, text: "HolyMod", action: { [weak interaction] in
         guard let controller = interaction?.getController() else { return }
-        presentHolyStudio(from: controller, privacy: { [weak interaction] in
+        presentHolyStudio(from: controller, ghostAccount: context.account.peerId.toInt64(), privacy: { [weak interaction] in
             NotificationCenter.default.post(name: HolyPrivacy.request, object: context.account.id.int64, userInfo: ["native": { interaction?.openSettings(.privacyAndSecurity) } as () -> Void])
         }, visual: { [weak interaction] in
             openHolyVisual(context.account.id.int64, interaction: interaction)

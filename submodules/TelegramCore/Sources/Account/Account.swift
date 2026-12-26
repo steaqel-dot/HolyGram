@@ -1409,11 +1409,17 @@ public class Account {
         
         self.contactSyncManager = ContactSyncManager(postbox: postbox, network: network, accountPeerId: peerId, stateManager: self.stateManager)
         self.localInputActivityManager = PeerInputActivityManager()
-        self.accountPresenceManager = AccountPresenceManager(shouldKeepOnlinePresence: self.shouldKeepOnlinePresence.get(), network: network)
+        // Keep the connection and updates alive. Only change the status published by this client.
+        let disclosedPresence = combineLatest(self.shouldKeepOnlinePresence.get(), HolyGhostSettings.updates(self.peerId.toInt64()))
+        |> map { online, settings in
+            return settings.publishPresence(online)
+        }
+        |> distinctUntilChanged
+        self.accountPresenceManager = AccountPresenceManager(shouldKeepOnlinePresence: disclosedPresence, network: network)
         #if os(iOS)
         // iOS only for now: the Rust engine is the macOS default, and its online keepalive cadence
         // (pings every 1-2 s while the account is in front) has not been measured there.
-        network.isUserOnline.set(self.shouldKeepOnlinePresence.get())
+        network.isUserOnline.set(disclosedPresence)
         #endif
         let _ = (postbox.transaction { transaction -> Void in
             transaction.updatePeerPresencesInternal(presences: [peerId: TelegramUserPresence(status: .present(until: Int32.max - 1), lastActivity: 0)], merge: { _, updated in return updated })
