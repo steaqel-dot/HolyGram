@@ -31,7 +31,7 @@ jobs:
           python3 tests/holygram_keychain_simulator.py --device
       - name: Reproduce -34018, check private scopes and reject unrelated groups
         run: python3 tests/SigningCheck/check.py host
-      - name: Package and validate the tiny unsigned diagnostic for iPhone
+      - name: Validate the private Keychain template and the tiny iPhone diagnostic
         run: python3 tests/SigningCheck/check.py device
       - name: Verify the diagnostic and its result screen on two fresh launches
         run: python3 tests/SigningCheck/check.py simulator
@@ -39,6 +39,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           archive: false
-          path: ${{ runner.temp }}/Holygram-Check.ipa
+          path: ${{ runner.temp }}/Holygram-Check-2.ipa
           if-no-files-found: error
           retention-days: 5

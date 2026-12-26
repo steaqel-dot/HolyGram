@@ -70,6 +70,10 @@ struct ProbeTests {
         check(shared, lower, lower, "LOWER-OLO")
         check(demo, mine, mine, "EXACT-OEO")
         check(wildcard, wildcard, nil, "PRIVATE-34018-WWW")
+        // Reproduce a wildcard default and an unrelated application-identifier.
+        // A private group can work only if the final signature actually grants it.
+        check(wildcard, shared, nil, "PRIVATE-34018-WOW")
+        check(mine, shared, mine, "OK-EOE")
         check(nil, mine, mine, "EXACT-NEN")
         check(nil, nil, nil, "ADD-34018-NNN")
         check(shared, nil, nil, "PRIVATE-34018-ONN")

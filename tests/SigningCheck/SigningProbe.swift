@@ -56,7 +56,7 @@ enum SigningMetadata {
 
 enum SigningProbe {
     typealias KC = HolygramStandaloneKeychain
-    static let identifier = "org.steaqel.HolyGram.SignCheck"
+    static let identifier = "org.steaqel.HolyGram.GroupCheck"
 
     // Diagnostic output contains fixed labels and OSStatus only. Neither the
     // prefix nor the bundle ID, entitlements, or profile ever leave the app.

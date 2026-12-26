@@ -47,7 +47,7 @@ final class CheckScreen: UIViewController {
         symbol.image = UIImage(systemName: "lock.shield")
         titleLabel.textAlignment = .center
         titleLabel.font = .systemFont(ofSize: 28, weight: .bold)
-        titleLabel.text = "Holygram Check"
+        titleLabel.text = "Holygram Check 2"
         for label in [body, note] {
             label.numberOfLines = 0
             label.textAlignment = .center

@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from holygram_keychain_simulator import run
 
-ID = "org.steaqel.HolyGram.SignCheck"
+ID = "org.steaqel.HolyGram.GroupCheck"
 NAME = "HolygramCheck"
 CORE = "submodules/PasscodeCore/Sources/HolygramStandaloneKeychain.swift"
 SOURCES = [CORE, HERE / "SigningProbe.swift"]
@@ -47,9 +47,9 @@ def build(work, simulator):
     platform = "iPhoneSimulator" if simulator else "iPhoneOS"
     scene = {"UISceneConfigurationName": "Check", "UISceneDelegateClassName": "CheckScene"}
     info = {
-        "CFBundleIdentifier": ID, "CFBundleName": NAME, "CFBundleDisplayName": "Holygram Check",
-        "CFBundleExecutable": NAME, "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
-        "CFBundleDevelopmentRegion": "ru", "CFBundleShortVersionString": "1.0",
+        "CFBundleIdentifier": ID, "CFBundleName": NAME, "CFBundleDisplayName": "Holygram Check 2",
+        "CFBundleExecutable": NAME, "CFBundlePackageType": "APPL", "CFBundleVersion": "2",
+        "CFBundleDevelopmentRegion": "ru", "CFBundleShortVersionString": "2.0",
         "CFBundleInfoDictionaryVersion": "6.0", "LSRequiresIPhoneOS": True, "UIDeviceFamily": [1],
         "MinimumOSVersion": "17.0", "CFBundleSupportedPlatforms": [platform], "UILaunchScreen": {},
         "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"],
@@ -62,7 +62,8 @@ def build(work, simulator):
     if simulator:
         # Only the simulator gets a dummy identity. No App Group.
         ent = work / "simulator.plist"
-        ent.write_bytes(plistlib.dumps({"application-identifier": "SIMTEAM123." + ID}))
+        ent.write_bytes(plistlib.dumps({"application-identifier": "SIMTEAM123." + ID,
+                                      "keychain-access-groups": ["SIMTEAM123." + ID]}))
         for arg in ("-sectcreate", "__TEXT", "__entitlements", ent):
             options.extend(["-Xlinker", arg])
     run("xcrun", "--sdk", sdk, "swiftc", "-target", target, "-sdk", sdk_path,
@@ -82,13 +83,28 @@ def build(work, simulator):
 
 def pack(work):
     app = build(work, False)
-    output = TEMP / "Holygram-Check.ipa"
+    # An ad hoc template, not an installable identity. A signer must replace
+    # the dummy prefix under the user's profile. Never request wildcard groups.
+    key = "keychain-access-groups"
+    requested = {key: ["0000000000." + ID]}
+    ent = work / "template.plist"
+    ent.write_bytes(plistlib.dumps(requested))
+    run("codesign", "--force", "--sign", "-", "--entitlements", ent, app)
+    run("codesign", "--verify", "--strict", app)
+    actual = work / "embedded.plist"
+    run("codesign", "-d", "--entitlements", actual, "--xml", app)
+    assert plistlib.loads(actual.read_bytes()) == requested
+    assert not (app / "embedded.mobileprovision").exists()
+    # Verify how a signer remapping the prefix will name this app's group.
+    assert ["SIMTEAM123." + group[11:] for group in requested[key]] == ["SIMTEAM123." + ID]
+    output = TEMP / "Holygram-Check-2.ipa"
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as ipa:
-        for item in sorted(app.iterdir()):
-            ipa.write(item, item.relative_to(work))
+        for item in sorted(app.rglob("*")):
+            if item.is_file():
+                ipa.write(item, item.relative_to(work))
     with zipfile.ZipFile(output) as ipa:
         parent = "Payload/" + NAME + ".app/"
-        assert set(ipa.namelist()) == {parent + "Info.plist", parent + NAME}
+        assert set(ipa.namelist()) == {parent + "Info.plist", parent + NAME, parent + "_CodeSignature/CodeResources"}
         assert ipa.testzip() is None and 0 < output.stat().st_size < 2_000_000
         assert ipa.getinfo(parent + NAME).external_attr >> 16 & 0o111
         assert ipa.read(parent + NAME) == (app / NAME).read_bytes()
