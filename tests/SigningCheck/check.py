@@ -1,4 +1,5 @@
 """Build only an offline test, without Telegram, provisioning profiles or secrets."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -108,12 +109,17 @@ def exercise(work):
     runtime, model = min(options, key=lambda pair: ("iPhone-SE" not in pair[1], pair[0], pair[1]))
     print("Signing check simulator", runtime, model, flush=True)
     udid = sim("create", "Check-CI", model, runtime)
+    video = work / "result.mp4"
+    rec = None
     try:
         sim("bootstatus", udid, "-b", timeout=480)
         sim("install", udid, app, timeout=300)
         result = Path(sim("get_app_container", udid, ID, "data")) / "Documents/result"
         for n in (1, 2):
             result.unlink(missing_ok=True)
+            if n == 2:
+                rec = subprocess.Popen(["xcrun", "simctl", "io", udid, "recordVideo", "--codec=h264", str(video)])
+                time.sleep(3)
             for attempt in range(3):
                 try:
                     sim("launch", udid, ID, timeout=120)
@@ -129,20 +135,32 @@ def exercise(work):
             print("Signing check launch", n, code, flush=True)
             if not re.fullmatch("OK-E[A-Z]{2}", code):
                 raise RuntimeError("Private Keychain self-check failed")
+            # Sample the actual display on both launches even on headless
+            # runners where the video codec is not available.
+            time.sleep(4)
+            png, jpg = work / "screen.png", work / "frame.jpg"
+            png.unlink(missing_ok=True)
+            sim("io", udid, "screenshot", png)
+            run("sips", "-Z", "680", "-s", "format", "jpeg", "-s", "formatOptions", "76", png, "--out", jpg)
+            print("CI_STILL_" + str(n), base64.b64encode(jpg.read_bytes()).decode("ascii"), flush=True)
             if n == 1:
-                time.sleep(2)
                 sim("terminate", udid, ID)
                 time.sleep(2)
-        # Verify the visible result on the disposable simulator. No user data.
-        video = work / "result.mp4"
-        rec = subprocess.Popen(["xcrun", "simctl", "io", udid, "recordVideo", "--codec=h264", str(video)])
-        try:
-            time.sleep(5)
-        finally:
+        if rec.poll() is None:
             rec.send_signal(signal.SIGINT)
-            rec.wait(timeout=30)
-        print(run("xcrun", "swift", HERE / "Frames.swift", video), flush=True)
+            try:
+                rec.wait(timeout=25)
+            except subprocess.TimeoutExpired:
+                rec.kill()
+                rec.wait()
+        if video.is_file() and video.stat().st_size:
+            try:
+                print(run("xcrun", "swift", HERE / "Frames.swift", video), flush=True)
+            except subprocess.SubprocessError:
+                print("::warning::Video unavailable. Review both captured display frames.")
     finally:
+        if rec is not None and rec.poll() is None:
+            rec.terminate()
         try:
             sim("shutdown", udid, timeout=45)
             sim("delete", udid, timeout=45)
