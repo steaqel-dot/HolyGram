@@ -43,6 +43,14 @@ int main(void) {
             size_t n = HGVoiceProcess(a, input, N, whole);
             assert(fabs(n - N / (1 + p.depth*(p.speed-1))) < 1.1);
             if (!level) assert(n == N && memcmp(input, whole, sizeof(input)) == 0);
+            if (level) {
+                int changed = n != N;
+                for (size_t j=0; j<n; ++j) {
+                    assert(whole[j] >= -31458 && whole[j] <= 31458);
+                    if (j<N && input[j]!=whole[j]) changed=1;
+                }
+                assert(changed);
+            }
             size_t m = 0;
             for (size_t j=0; j<N;) {
                 size_t chunk = (j%511) + 1;
@@ -53,6 +61,12 @@ int main(void) {
                 j += chunk;
             }
             assert(m == n && !memcmp(whole, pieces, n*sizeof(*whole)));
+            int16_t quiet[1024] = {0};
+            void *silent = HGVoiceCreate(p);
+            assert(silent);
+            size_t q = HGVoiceProcess(silent, quiet, 1024, pieces);
+            for (size_t j=0; j<q; j++) assert(!pieces[j]);
+            HGVoiceDestroy(silent);
             HGVoiceDestroy(a);
             HGVoiceDestroy(b);
         }

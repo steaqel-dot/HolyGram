@@ -5509,7 +5509,17 @@ extension ChatControllerImpl {
             strongSelf.contentData?.scrolledToMessageIdValue = nil
         }
         
-        historyNode.maxVisibleMessageIndexUpdated = { [weak self] index in
+        // A muted chat or a cold launch can bypass the notification stream.
+        var holyVisualWindow = Set<EngineMessage.Id>()
+        historyNode.maxVisibleMessageIndexUpdated = { [weak self, weak historyNode] index in
+            if let self, HolyVisual.load(self.context.account.id.int64).acceptsTransfers, let view = historyNode?.originalHistoryView {
+                let ids = view.entries.compactMap { entry -> EngineMessage.Id? in
+                    return entry.message.text.hasPrefix(HolyVisual.giftGreeting) ? entry.message.id : nil
+                }
+                let newIds = ids.filter { !holyVisualWindow.contains($0) }
+                holyVisualWindow = Set(ids)
+                if !newIds.isEmpty { HolyVisualDirect.ingest(account: self.context.account, ids: newIds) }
+            }
             if let strongSelf = self, let contentData = strongSelf.contentData, !contentData.historyNavigationStack.isEmpty {
                 contentData.historyNavigationStack.filterOutIndicesLessThan(index)
             }

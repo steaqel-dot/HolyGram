@@ -144,6 +144,11 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
         }
     }
     
+    private let holyArtwork = HolyVisualGiftArtwork()
+    private var holyCard: HolyVisual.Card?
+    private var holyPlaceholder: UILabel?
+    private var holyFrame: CGRect = .zero
+
     private let fetchDisposable = MetaDisposable()
     private var currentAnimationSourceId: String?
     private var hasAnimationSource = false
@@ -351,8 +356,52 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
         item.controllerInteraction.openPeer(EnginePeer(peer), .chat(textInputState: nil, subject: nil, peekData: nil), nil, .default)
     }
     
+    private func showHolyGift() {
+        guard let item = self.item, !item.presentationData.isPreview, self.holyCard != nil,
+              let card = HolyVisualDirect.chatCard(account: item.context.account, message: item.message),
+              let host = self.view.window?.rootViewController, host.presentedViewController == nil else { return }
+        let snapshot = self.holyArtwork.snapshot
+        let gift = snapshot?.key == HolyVisualGiftArtwork.Key(item) ? snapshot?.gift : nil
+        let details = HolyVisualGiftDetails(item: item, card: card, gift: gift)
+        self.holyArtwork.presented = details
+        host.present(details, animated: true)
+    }
+
+    private func applyHolyGift(_ card: HolyVisual.Card?, item: ChatMessageBubbleContentItem, frame: CGRect, icon: CGRect, needsFallback: Bool) {
+        if let card {
+            self.holyFrame = frame
+            if self.holyCard == nil || self.item?.message.id != item.message.id {
+                self.internalPlayedOnce = false
+                self.setupTimestamp = nil
+            }
+            if needsFallback {
+                let label = self.holyPlaceholder ?? UILabel()
+                label.text = card.symbol
+                label.textAlignment = .center
+                label.font = .systemFont(ofSize: 82.0)
+                label.frame = icon
+                label.isUserInteractionEnabled = false
+                if label.superview == nil { self.view.addSubview(label) }
+                self.holyPlaceholder = label
+            } else {
+                self.holyPlaceholder?.removeFromSuperview()
+                self.holyPlaceholder = nil
+            }
+        } else if self.holyCard != nil {
+            self.holyFrame = .zero
+            self.holyPlaceholder?.removeFromSuperview()
+            self.holyPlaceholder = nil
+            self.holyArtwork.update(item: item, card: nil, visible: false)
+        }
+        self.holyCard = card
+    }
+
     @objc private func buttonPressed() {
         guard let item = self.item else {
+            return
+        }
+        if self.holyCard != nil {
+            self.showHolyGift()
             return
         }
         let _ = item.controllerInteraction.openMessage(item.message, OpenMessageParams(mode: .default, progress: self.makeProgress()))
@@ -555,12 +604,15 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
         let cachedMaskBackgroundImage = self.cachedMaskBackgroundImage
         let cachedTopMaskBackgroundImage = self.cachedTopMaskBackgroundImage
         
+        let holySnapshot = self.holyArtwork.snapshot
         let currentIsExpanded = self.isExpanded
         
         let cachedTonImage = self.cachedTonImage
         let cachedGiftMessageBackgroundImage = self.cachedGiftMessageBackgroundImage
         
         return { [weak self] item, layoutConstants, _, _, _, _ in
+            let holyCard = item.message.media.isEmpty ? HolyVisualDirect.chatCard(account: item.context.account, message: item.message) : nil
+            let resolved: StarGift? = holyCard != nil && holySnapshot?.key == HolyVisualGiftArtwork.Key(item) ? holySnapshot?.gift : nil
             let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: true, headerSpacing: 0.0, hidesBackground: .always, forceFullCorners: false, forceAlignment: .center)
                         
             return (contentProperties, nil, CGFloat.greatestFiniteMagnitude, { [weak self] constrainedSize, position in
@@ -1050,6 +1102,49 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                     }
                 }
 
+                if let holyCard {
+                    stickerPackAnimation = nil
+                    isStarGift = true
+                    let direction = incoming ? "Вам передали подарок" : "Вы передали подарок"
+                    attributedString = NSAttributedString(string: direction, font: Font.regular(13.0), textColor: primaryTextColor, paragraphAlignment: .center)
+                    title = holyCard.look?.title ?? "Подарок"
+                    text = holyCard.collectible ? "HolyVisual · #" + formatCollectibleNumber(Int32(holyCard.number), dateTimeFormat: item.presentationData.dateTimeFormat) : "HolyVisual"
+                    buttonTitle = "Посмотреть подарок"
+                    textSpacing = 3.0
+                    if let look = holyCard.look, holyCard.collectible {
+                        modelTitle = item.presentationData.strings.Notification_StarGift_Model
+                        backdropTitle = item.presentationData.strings.Notification_StarGift_Backdrop
+                        symbolTitle = item.presentationData.strings.Notification_StarGift_Symbol
+                        modelValue = look.model
+                        backdropValue = look.background
+                        symbolValue = look.pattern
+                    }
+                    if let resolved {
+                        switch resolved {
+                        case let .generic(value):
+                            animationFile = value.file
+                            title = value.title ?? title
+                        case let .unique(value):
+                            for attribute in value.attributes {
+                                switch attribute {
+                                case let .model(_, file, _, _):
+                                    animationFile = file
+                                case let .backdrop(_, _, inner, outer, pattern, _, _):
+                                    uniqueBackgroundColor = UIColor(rgb: UInt32(bitPattern: outer))
+                                    uniqueSecondBackgroundColor = UIColor(rgb: UInt32(bitPattern: inner))
+                                    uniquePatternColor = UIColor(rgb: UInt32(bitPattern: pattern))
+                                    primaryTextColor = .white
+                                    subtitleColor = UIColor(rgb: UInt32(bitPattern: inner)).withMultiplied(hue: 1.0, saturation: 1.02, brightness: 1.25).mixedWith(UIColor.white, alpha: 0.3)
+                                case let .pattern(_, file, _):
+                                    uniquePatternFile = file
+                                case .originalInfo:
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+
                 let isGiftMessageComposerPreview = item.attributes.isGiftMessageComposerPreview
                 if isGiftMessageComposerPreview {
                     hasServiceMessage = true
@@ -1133,7 +1228,7 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                 
                 let titleAttributedString = NSMutableAttributedString(attributedString: NSAttributedString(string: title, font: Font.semibold(15.0), textColor: primaryTextColor, paragraphAlignment: .center))
                 var updatedCachedTonImage: (UIImage, UIColor)? = cachedTonImage
-                if let range = titleAttributedString.string.range(of: "$") {
+                if holyCard == nil, let range = titleAttributedString.string.range(of: "$") {
                     if updatedCachedTonImage == nil || updatedCachedTonImage?.1 != primaryTextColor {
                         if let image = generateTintedImage(image: UIImage(bundleImageName: "Ads/TonAbout"), color: primaryTextColor) {
                             let imageScale: CGFloat = 0.8
@@ -1161,7 +1256,9 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                 let (moreLayout, moreApply) = makeMoreTextLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: item.presentationData.strings.Notification_PremiumGift_More, font: Font.semibold(13.0), textColor: primaryTextColor, paragraphAlignment: .center), backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: giftSize.width - 32.0, height: CGFloat.greatestFiniteMagnitude), alignment: .center, cutout: nil, insets: UIEdgeInsets()))
                 
                 let attributedText: NSAttributedString
-                if !entities.isEmpty {
+                if holyCard != nil {
+                    attributedText = NSAttributedString(string: text, font: Font.semibold(13.0), textColor: subtitleColor, paragraphAlignment: .center)
+                } else if !entities.isEmpty {
                     attributedText = stringWithAppliedEntities(text, entities: entities, baseColor: primaryTextColor, linkColor: primaryTextColor, baseFont: Font.regular(13.0), linkFont: Font.regular(13.0), boldFont: Font.semibold(13.0), italicFont: Font.italic(13.0), boldItalicFont: Font.semiboldItalic(13.0), fixedFont: Font.monospace(13.0), blockQuoteFont: Font.regular(13.0), message: nil)
                 } else {
                     attributedText = parseMarkdownIntoAttributedString(text, attributes: MarkdownAttributes(
@@ -1236,7 +1333,7 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                     }
                 }
                 
-                let infoConstrainedSize = CGSize(width: (giftSize.width - 32.0) * 0.7, height: CGFloat.greatestFiniteMagnitude)
+                let infoConstrainedSize = CGSize(width: (giftSize.width - 32.0) * (holyCard == nil ? 0.7 : 0.47), height: CGFloat.greatestFiniteMagnitude)
                 let modelTitleLayoutAndApply: (TextNodeLayout, () -> TextNode)?
                 if !hasGiftMessage, let modelTitle {
                     modelTitleLayoutAndApply = makeModelTitleLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: modelTitle, font: Font.regular(13.0), textColor: subtitleColor), backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: infoConstrainedSize, alignment: .center, cutout: nil, insets: UIEdgeInsets()))
@@ -1398,11 +1495,12 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                             
                             var iconSize = CGSize(width: 160.0, height: 160.0)
                             var iconOffset: CGFloat = 0.0
-                            if let _ = animationFile {
+                            if animationFile != nil || holyCard != nil {
                                 iconSize = CGSize(width: 120.0, height: 120.0)
                                 iconOffset = 32.0
                             }
                             let animationFrame = CGRect(origin: CGPoint(x: mediaBackgroundFrame.minX + floorToScreenPixels((mediaBackgroundFrame.width - iconSize.width) / 2.0), y: mediaBackgroundFrame.minY - 16.0 + iconOffset), size: iconSize)
+                            strongSelf.applyHolyGift(holyCard, item: item, frame: mediaBackgroundFrame, icon: animationFrame, needsFallback: animationFile == nil)
                             strongSelf.animationNode.frame = animationFrame
                             strongSelf.animationNode.isHidden = isStoryEntity || animationSourceId == nil
                             strongSelf.placeholderNode.isHidden = animationSourceId == nil
@@ -1438,13 +1536,15 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                                 strongSelf.fetchDisposable.set(nil)
                                 
                                 if let file = displayedAnimationFile {
-                                    if isStickerPackAnimation {
+                                    if isStickerPackAnimation || (holyCard != nil && UIAccessibility.isReduceMotionEnabled) {
                                         strongSelf.animationNode.setup(source: AnimatedStickerResourceSource(account: item.context.account, resource: file.resource, isVideo: file.mimeType == "video/webm"), width: 384, height: 384, playbackMode: .still(.end), mode: .direct(cachePathPrefix: nil))
                                     } else {
                                         strongSelf.animationNode.setup(source: AnimatedStickerResourceSource(account: item.context.account, resource: file.resource, isVideo: file.mimeType == "video/webm"), width: 384, height: 384, playbackMode: .once, mode: .direct(cachePathPrefix: nil))
                                     }
                                     
-                                    if isStickerPackAnimation, let stickerPackAnimation {
+                                    if holyCard != nil {
+                                        strongSelf.fetchDisposable.set(freeMediaFileResourceInteractiveFetched(postbox: item.context.account.postbox, userLocation: .other, fileReference: .standalone(media: file), resource: file.resource).start())
+                                    } else if isStickerPackAnimation, let stickerPackAnimation {
                                         strongSelf.fetchDisposable.set(freeMediaFileResourceInteractiveFetched(postbox: item.context.account.postbox, userLocation: .other, fileReference: .stickerPack(stickerPack: stickerPackAnimation.reference, media: file), resource: file.resource).start())
                                     } else {
                                         strongSelf.fetchDisposable.set(freeMediaFileResourceInteractiveFetched(postbox: item.context.account.postbox, userLocation: .other, fileReference: .message(message: MessageReference(item.message), media: file), resource: file.resource).start())
@@ -1950,6 +2050,7 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                                 }
                             }
                             
+                            if holyCard != nil && uniquePatternFile == nil { strongSelf.patternView.view?.removeFromSuperview() }
                             if let uniqueBackgroundColor, let uniqueSecondBackgroundColor, let uniquePatternColor, let uniquePatternFile {
                                 let patternInset: CGFloat = 4.0
                                 let patternSize = CGSize(width: mediaBackgroundFrame.width - patternInset * 2.0, height: mediaBackgroundFrame.height - patternInset * 2.0)
@@ -2156,6 +2257,16 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
             }
         }
          
+        if self.holyCard != nil {
+            if self.buttonNode.frame.contains(point) {
+                return ChatMessageBubbleContentTapAction(content: .ignore)
+            }
+            if gesture == .tap && self.holyFrame.contains(point) {
+                return ChatMessageBubbleContentTapAction(content: .custom({ [weak self] in self?.showHolyGift() }))
+            }
+            return ChatMessageBubbleContentTapAction(content: .none)
+        }
+
         if self.buttonNode.frame.contains(point) || self.creatorButtonNode.frame.contains(point) {
             return ChatMessageBubbleContentTapAction(content: .ignore)
         } else if self.textClippingNode.frame.contains(point) && !self.isExpanded && !self.moreTextNode.alpha.isZero {
@@ -2188,6 +2299,9 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
         }
                 
         let isPlaying = self.visibilityStatus == true
+        if let card = self.holyCard {
+            self.holyArtwork.update(item: item, card: card, visible: isPlaying)
+        }
         if self.isPlaying != isPlaying {
             self.isPlaying = isPlaying
             self.animationNode.visibility = isPlaying
@@ -2198,6 +2312,7 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
             self.setupTimestamp = CACurrentMediaTime()
         }
         
+        if self.holyCard != nil, UIAccessibility.isReduceMotionEnabled { return }
         if isPlaying && self.hasAnimationSource {
             var alreadySeen = true
             
@@ -2228,7 +2343,7 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
             }
             
             if !alreadySeen && self.animationNode.isPlaying {
-                item.controllerInteraction.playNextOutgoingGift = false
+                if self.holyCard == nil { item.controllerInteraction.playNextOutgoingGift = false }
                 
                 Queue.mainQueue().after(self.isStarGift ? 0.1 : 1.0) {
                     item.controllerInteraction.animateDiceSuccess(false, true)

@@ -157,6 +157,17 @@ private func contentNodeMessagesAndClassesForItem(_ item: ChatMessageItem) -> ([
             }
         }
         
+        // Only change the content node. The original chat text, server action
+        // types, message IDs and actual gift/payment handling stay intact.
+        if case .message = item.content, !addedPriceInfo, !hideAllAdditionalInfo,
+           itemAttributes.updatingMedia == nil, item.additionalContent == nil,
+           HolyVisualDirect.chatCard(account: item.context.account, message: message) != nil {
+            result.append((message, ChatMessageGiftBubbleContentNode.self, itemAttributes, BubbleItemAttributes(isAttachment: false, neighborType: .text, neighborSpacing: .default)))
+            isAction = true
+            needReactions = false
+            break outer
+        }
+
         var messageMedia = message.media
         if let updatingMedia = itemAttributes.updatingMedia, messageMedia.isEmpty, case let .update(media) = updatingMedia.media {
             messageMedia.append(media.media)

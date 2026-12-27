@@ -362,6 +362,29 @@ public final class GiftStoreContentComponent: Component {
                                                     })
                                                     self.starGiftsContext?.removeStarGift(gift: listedGift ?? .unique(boughtGift))
                                                 }
+                                                let accountId = component.context.account.id.int64
+                                                if !component.resaleGiftsContext.forCrafting, HolyVisual.load(accountId).enabled,
+                                                   let price = uniqueGift.resellAmounts?.first(where: { $0.currency == .stars })?.amount.value,
+                                                   price > 0 {
+                                                    guard let host = self.window?.rootViewController, host.presentedViewController == nil else { return }
+                                                    var model: String?
+                                                    var background: String?
+                                                    var pattern: String?
+                                                    for attribute in uniqueGift.attributes {
+                                                        switch attribute {
+                                                        case let .model(name, _, _, _): model = name
+                                                        case let .pattern(name, _, _): pattern = name
+                                                        case let .backdrop(name, _, _, _, _, _, _): background = name
+                                                        case .originalInfo: break
+                                                        }
+                                                    }
+                                                    let look = HolyVisual.Look(title: uniqueGift.title, slug: uniqueGift.slug, model: model, background: background, pattern: pattern)
+                                                    let card = HolyVisual.Card(gift: uniqueGift.giftId, number: Int(uniqueGift.number), symbol: "🎁", look: look)
+                                                    offerHolyListing(context: component.context, peerId: component.peerId, host: host, card: card, price: Int64(price)) { [weak mainController] in
+                                                        mainController?.push(giftController)
+                                                    }
+                                                    return
+                                                }
                                                 mainController.push(giftController)
                                             }
                                         }
@@ -1795,4 +1818,39 @@ private func initialResaleCurrencyFilter(context: AccountContext, peerId: Engine
 /// which shows as Stars and TON.
 private func displayedCurrencyFilter(_ filter: ResaleGiftsContext.CurrencyFilter) -> ResaleGiftsContext.CurrencyFilter {
     return filter.isEmpty ? [.stars, .ton] : filter
+}
+
+// Keep the original listing, filters and real checkout intact. The visual
+// action reserves a local copy and asks separately before sending any text.
+private func offerHolyListing(context: AccountContext, peerId: EnginePeer.Id, host: UIViewController, card: HolyVisual.Card, price: Int64, openNative: @escaping () -> Void) {
+    let account = context.account.id.int64
+    let personal = peerId == context.account.peerId
+    let balance = HolyVisual.load(account).stars
+    let detail = personal ? "Добавить в свою витрину." : "Сохранить в черновики. Отправку нужно подтвердить отдельно."
+    let alert = UIAlertController(title: card.caption, message: card.detail + "\n\nHolyVisual · ⭐ " + String(balance) + "\n" + detail + " Без списания реальных Stars.", preferredStyle: .alert)
+    let reserve = UIAlertAction(title: "HolyVisual · ⭐ " + String(price), style: .default) { [weak host] _ in
+        var state = HolyVisual.load(account)
+        let success = state.reserveListing(card, price: price, personal: personal)
+        if success { state.save(account) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak host] in
+            guard let host, host.presentedViewController == nil else { return }
+            if success && !personal {
+                let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
+                |> take(1) |> deliverOnMainQueue).startStandalone(next: { [weak host] peer in
+                    guard let host, let peer, peer.id == peerId else { return }
+                    HolyVisualDirect.confirm(context: context, host: host, peer: peer, card: card)
+                })
+                return
+            }
+            let detail = success ? "Подарок добавлен в витрину." : "Проверьте баланс, режим и наличие подарка в витрине или черновиках."
+            let receipt = UIAlertController(title: "HolyVisual", message: detail, preferredStyle: .alert)
+            receipt.addAction(UIAlertAction(title: "Закрыть", style: .cancel))
+            host.present(receipt, animated: true)
+        }
+    }
+    reserve.isEnabled = price <= balance && HolyVisual.transferText(card) != nil
+    alert.addAction(reserve)
+    alert.addAction(UIAlertAction(title: "Открыть оригинал в Telegram", style: .default) { _ in openNative() })
+    alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+    host.present(alert, animated: true)
 }

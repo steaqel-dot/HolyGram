@@ -3,7 +3,14 @@ import AccountContext
 
 public func presentHolyStudio(from source: UIViewController, ghostAccount: Int64? = nil, privacy: (() -> Void)? = nil, visual: (() -> Void)? = nil) {
     guard let root = source.view.window?.rootViewController, root.presentedViewController == nil else { return }
-    let studio = HolyStudioController(ghostAccount: ghostAccount, privacy: privacy, visual: visual)
+    let studio: UIViewController
+    if #available(iOS 13.0, *), let account = ghostAccount, let privacy {
+        studio = HolyModPanel(account: account, privacy: privacy, visual: visual) { all in
+            HolyStudioController(ghostAccount: all ? account : nil, privacy: all ? privacy : nil, visual: all ? visual : nil)
+        }
+    } else {
+        studio = HolyStudioController(ghostAccount: ghostAccount, privacy: privacy, visual: visual)
+    }
     root.present(UINavigationController(rootViewController: studio), animated: true)
 }
 

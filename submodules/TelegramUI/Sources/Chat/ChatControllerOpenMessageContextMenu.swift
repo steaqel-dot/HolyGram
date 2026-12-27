@@ -66,6 +66,35 @@ extension ChatControllerImpl {
                 var actions = actions
                 if case var .list(items) = actions.content, !items.isEmpty,
                    message.author?.id == message.id.peerId, message.forwardInfo == nil,
+                   message.id.peerId.namespace == Namespaces.Peer.CloudUser, message.id.peerId != self.context.account.peerId,
+                   HolyVisual.load(self.context.account.id.int64).enabled,
+                   let shelf = HolyVisual.Shelf.decode(message.text) {
+                    let account = self.context.account.id.int64
+                    let sender = message.id.peerId.toInt64()
+                    let source = message.text
+                    items.insert(.action(ContextMenuActionItem(text: "Витрина HolyVisual · посмотреть", icon: { _ in nil }, action: { [weak self] _, finish in
+                        finish(.default)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                            guard let self, self.context.account.id.int64 == account, HolyVisual.load(account).enabled,
+                                  let host = self.view.window?.rootViewController, host.presentedViewController == nil else { return }
+                            var lines = ["Декоративный снимок из чата. Не подтверждает владение или верификацию."]
+                            if shelf.major { lines.append("Значок Major") }
+                            lines.append(contentsOf: shelf.cards.map { $0.caption + " · " + $0.detail })
+                            let dialog = UIAlertController(title: "HolyVisual", message: lines.joined(separator: "\n"), preferredStyle: .alert)
+                            dialog.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+                            dialog.addAction(UIAlertAction(title: "Показывать в профиле отправителя", style: .default) { _ in
+                                var latest = HolyVisual.load(account)
+                                if latest.rememberShelf(source, from: sender) {
+                                    latest.save(account)
+                                }
+                            })
+                            host.present(dialog, animated: true)
+                        }
+                    })), at: 0)
+                    actions.content = .list(items)
+                }
+                if case var .list(items) = actions.content, !items.isEmpty,
+                   message.author?.id == message.id.peerId, message.forwardInfo == nil,
                    message.id.peerId.namespace == Namespaces.Peer.CloudUser,
                    let card = HolyVisual.Card.decode(message.text) {
                     let account = self.context.account.id.int64
@@ -90,7 +119,7 @@ extension ChatControllerImpl {
                                         break
                                     }
                                 }
-                                let item = HolyVisual.Card(gift: card.gift, number: card.number, symbol: symbol, id: card.id)
+                                let item = HolyVisual.Card(gift: card.gift, number: card.number, symbol: symbol, id: card.id, look: card.look)
                                 var latest = HolyVisual.load(account)
                                 guard latest.collect(item) else { return }
                                 latest.save(account)
