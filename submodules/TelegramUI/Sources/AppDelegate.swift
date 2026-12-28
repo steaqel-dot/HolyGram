@@ -634,11 +634,10 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         
         let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "unknown"
         
-        let baseAppBundleId = Bundle.main.bundleIdentifier!
-        let appGroupName = "group.\(baseAppBundleId)"
-        if self.holygramStandalone && baseAppBundleId != "org.steaqel.HolyGram.Standalone" {
-            return self.rejectHolygramLaunch("HG-ID: При подписи изменился идентификатор. Сохраните org.steaqel.HolyGram.Standalone.")
+        guard let baseAppBundleId = Bundle.main.bundleIdentifier, !baseAppBundleId.isEmpty else {
+            return self.rejectHolygramLaunch("HG-ID: В приложении отсутствует Bundle ID.")
         }
+        let appGroupName = "group.\(baseAppBundleId)"
         let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
         self.buildConfig = buildConfig
         let apiId: Int32 = buildConfig.apiId
@@ -651,7 +650,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         let extensions = Bundle.main.builtInPlugInsURL.flatMap { try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil) } ?? []
         let standalone = self.holygramStandalone
         let legacyGroup = { BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId) }
-        let probe = standalone ? HolygramStandaloneKeychain.resolve(bundleId: baseAppBundleId, legacyGroup: legacyGroup) : nil
+        let probe = standalone ? HolygramStandaloneKeychain.resolveForLaunch(bundleId: baseAppBundleId, legacyGroup: legacyGroup) : nil
         let privateGroup: String? = try? probe?.get()
         let storage = HolygramLaunchPolicy.storage(standalone: self.holygramStandalone, hasExtensions: extensions.contains { $0.pathExtension == "appex" }, hasAppGroup: maybeAppGroupUrl != nil, hasPrivateKeychain: privateGroup != nil)
         let appGroupUrl: URL
@@ -678,7 +677,9 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             if case let .failure(failure)? = probe {
                 let code = "HG-KC-\(failure.stage)" + (failure.status.map { " (\($0))" } ?? "")
                 let hint: String
-                if failure.status == errSecInteractionNotAllowed {
+                if failure.stage == "IDENTITY" {
+                    hint = "Не удалось подтвердить совпадение App ID в подписи с новым Bundle ID. Используйте отдельный идентификатор Holygram и подходящий профиль."
+                } else if failure.status == errSecInteractionNotAllowed {
                     hint = "Разблокируйте iPhone и заново откройте Holygram."
                 } else if failure.stage == "GROUP" {
                     hint = "Не удалось определить личную группу ключей Holygram."

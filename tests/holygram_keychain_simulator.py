@@ -30,7 +30,7 @@ def inputs(work):
             "tests/HolygramKeychainSmoke.swift"]
 
 
-def build(work, files, sdk, app=None):
+def build(work, files, sdk, app=None, bundle=BUNDLE):
     target = "arm64-apple-ios17.0" + ("-simulator" if app else "")
     sdk_path = run("xcrun", "--sdk", sdk, "--show-sdk-path")
     swift = ["xcrun", "--sdk", sdk, "swiftc", "-target", target, "-sdk", sdk_path,
@@ -47,7 +47,7 @@ def build(work, files, sdk, app=None):
         "-c", "submodules/BuildConfig/Sources/BuildConfig.m", "-o", obj)
     app.mkdir()
     (app / "Info.plist").write_bytes(plistlib.dumps({
-        "CFBundleExecutable": "Smoke", "CFBundleName": "Smoke", "CFBundleIdentifier": BUNDLE,
+        "CFBundleExecutable": "Smoke", "CFBundleName": "Smoke", "CFBundleIdentifier": bundle,
         "CFBundlePackageType": "APPL", "CFBundleVersion": "1", "CFBundleShortVersionString": "1.0",
         "CFBundleInfoDictionaryVersion": "6.0", "CFBundleDevelopmentRegion": "en",
         "UILaunchScreen": {}, "CFBundleSupportedPlatforms": ["iPhoneSimulator"], "MinimumOSVersion": "17.0",
@@ -55,16 +55,18 @@ def build(work, files, sdk, app=None):
     }))
     # Simulator-only identity, never copied to the IPA. No shared app group.
     entitlement = work / "sim.plist"
-    entitlement.write_bytes(plistlib.dumps({"application-identifier": "SIMTEAM123." + BUNDLE}))
+    entitlement.write_bytes(plistlib.dumps({"application-identifier": "SIMTEAM123." + bundle}))
     run(*swift, obj, "-framework", "Security", "-framework", "UIKit",
         "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements",
         "-Xlinker", entitlement, "-o", app / "Smoke")
     if "IOSSIMULATOR" not in run("xcrun", "vtool", "-show-build", app / "Smoke"):
         raise RuntimeError("Expected Simulator executable")
-    run("codesign", "--force", "--sign", "-", app)
+    run("codesign", "--force", "--sign", "-", "--entitlements", entitlement, app)
+    run("codesign", "--verify", "--strict", app)
 
 
 def main(work):
+    run("xcrun", "swiftc", "-frontend", "-parse", "submodules/TelegramUI/Sources/AppDelegate.swift")
     files = inputs(work)
     if sys.argv[1:] == ["--device"]:
         build(work, files, "iphoneos")
@@ -79,36 +81,41 @@ def main(work):
     # Prefer a small phone on a preinstalled runtime to limit runner memory pressure.
     runtime, model = min(options, key=lambda pair: ("iPhone-SE" not in pair[1], pair[0], "Pro" in pair[1], pair[1]))
     print("Storage check:", runtime, model, flush=True)
-    app = work / "Smoke.app"
-    build(work, files, "iphonesimulator", app)
+    cases = [(BUNDLE, []), ("dev.example.owned.Holygram", ["--personal"])]
+    for index, (bundle, _) in enumerate(cases):
+        build(work, files, "iphonesimulator", work / f"Smoke{index}.app", bundle)
     udid = run("xcrun", "simctl", "create", "Holygram-CI", model, runtime)
     try:
         run("xcrun", "simctl", "bootstatus", udid, "-b", timeout=480)
         print("Booted. Installing storage test app.", flush=True)
-        run("xcrun", "simctl", "install", udid, app, timeout=300)
-        result = Path(run("xcrun", "simctl", "get_app_container", udid, BUNDLE, "data")) / "Documents/result"
-        for mode, expected in (("--first", "created"), ("--reopen", "reopened")):
-            result.unlink(missing_ok=True)
-            if mode == "--reopen":
-                run("xcrun", "simctl", "terminate", udid, BUNDLE)
-            print("Launching", mode, flush=True)
-            for attempt in range(3):
-                try:
-                    run("xcrun", "simctl", "launch", udid, BUNDLE, mode, timeout=120)
-                    break
-                except subprocess.CalledProcessError:
-                    if attempt == 2 or result.is_file():
-                        raise
-                    time.sleep(8)
-            deadline = time.monotonic() + 75
-            while True:
-                stage = result.read_text() if result.is_file() else "no result"
-                if stage == expected:
-                    break
-                if stage.startswith("failure") or time.monotonic() > deadline:
-                    raise RuntimeError("Simulator storage check failed " + mode + " at " + stage)
-                time.sleep(0.5)
-            print("Verified iOS Simulator storage", runtime, mode, flush=True)
+        for index, (bundle, args) in enumerate(cases):
+            print("Testing standalone identity", bundle, flush=True)
+            app = work / f"Smoke{index}.app"
+            run("xcrun", "simctl", "install", udid, app, timeout=300)
+            result = Path(run("xcrun", "simctl", "get_app_container", udid, bundle, "data")) / "Documents/result"
+            for mode, expected in (("--first", "created"), ("--reopen", "reopened")):
+                result.unlink(missing_ok=True)
+                if mode == "--reopen":
+                    run("xcrun", "simctl", "terminate", udid, bundle)
+                print("Launching", mode, flush=True)
+                for attempt in range(3):
+                    try:
+                        run("xcrun", "simctl", "launch", udid, bundle, mode, *args, timeout=120)
+                        break
+                    except subprocess.CalledProcessError:
+                        if attempt == 2 or result.is_file():
+                            raise
+                        time.sleep(8)
+                deadline = time.monotonic() + 75
+                while True:
+                    stage = result.read_text() if result.is_file() else "no result"
+                    if stage == expected:
+                        break
+                    if stage.startswith("failure") or time.monotonic() > deadline:
+                        raise RuntimeError("Simulator storage check failed " + mode + " at " + stage)
+                    time.sleep(0.5)
+                print("Verified iOS Simulator storage", runtime, mode, flush=True)
+            run("xcrun", "simctl", "terminate", udid, bundle)
     finally:
         try:
             run("xcrun", "simctl", "shutdown", udid, timeout=45)

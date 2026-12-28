@@ -49,13 +49,101 @@ public enum HolygramStandaloneKeychain {
         return group == seed + "." + bundleId || group == seed + "." + bundleId.lowercased()
     }
 
+    // A personal signer may assign a dedicated Bundle ID. Never infer it from
+    // Team ID, a profile wildcard, or the first (possibly shared) group.
+    static let distributionBundle = "org.steaqel.HolyGram.Standalone"
+
+    static func validPersonalID(_ id: String) -> Bool {
+        let parts = id.split(separator: ".", omittingEmptySubsequences: false)
+        let lower = id.lowercased()
+        guard id.utf8.count <= 255, parts.count >= 2,
+              !lower.hasPrefix("group."), !lower.hasPrefix("com.apple."),
+              lower != "ph.telegra.telegraph", !lower.hasPrefix("ph.telegra.telegraph."),
+              lower != "org.steaqel.holygram.signcheck", lower != "org.steaqel.holygram.groupcheck"
+        else { return false }
+        return parts.allSatisfy { part in
+            !part.isEmpty && part.utf8.allSatisfy {
+                (48 ... 57).contains($0) || (65 ... 90).contains($0) || (97 ... 122).contains($0) || $0 == 45
+            }
+        }
+    }
+
+    public static func resolveForLaunch(bundleId: String, legacyGroup: () -> String?) -> Result<String, Failure> {
+        if bundleId == distributionBundle {
+            return resolve(bundleId: bundleId, legacyGroup: legacyGroup)
+        }
+        guard validPersonalID(bundleId), let executable = Bundle.main.executableURL,
+              let image = try? Data(contentsOf: executable, options: .alwaysMapped),
+              let appID = signedApplicationID(image) else {
+            return .failure(Failure(stage: "IDENTITY", status: nil))
+        }
+        return resolvePersonal(bundleId: bundleId, appID: appID, operations: .system)
+    }
+
+    static func resolvePersonal(bundleId: String, appID: String, operations: Operations) -> Result<String, Failure> {
+        guard validPersonalID(bundleId), let seed = prefix(appID),
+              seed.utf8.count == 10, appID == seed + "." + bundleId else {
+            return .failure(Failure(stage: "IDENTITY", status: nil))
+        }
+        // An XML declaration is only a candidate. Security must allow an
+        // explicit add, read and cleanup for precisely that group.
+        return resolve(bundleId: bundleId, legacyGroup: { nil }, operations: operations, exactGroup: appID)
+    }
+
+    // Read the optional XML slot of our own thin arm64 executable. This is
+    // not signature verification. Unsupported formats fail closed for changed
+    // identifiers. The original distribution ID does not depend on this.
+    static func signedApplicationID(_ data: Data) -> String? {
+        func word(_ offset: Int, little: Bool = false) -> Int {
+            guard offset >= 0, offset <= data.count - 4 else { return -1 }
+            let raw = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
+            return Int(little ? UInt32(littleEndian: raw) : UInt32(bigEndian: raw))
+        }
+        guard data.count >= 32, word(0, little: true) == 0xfeedfacf,
+              word(4, little: true) == 0x0100000c else { return nil }
+        let count = word(16, little: true)
+        let end = 32 + word(20, little: true)
+        guard count > 0, count <= 4096, end <= data.count else { return nil }
+        var cursor = 32
+        var signature: (Int, Int)?
+        for _ in 0..<count {
+            guard cursor + 8 <= end else { return nil }
+            let length = word(cursor + 4, little: true)
+            guard length >= 8, cursor + length <= end else { return nil }
+            if word(cursor, little: true) == 0x1d {
+                guard length >= 16, signature == nil else { return nil }
+                signature = (word(cursor + 8, little: true), word(cursor + 12, little: true))
+            }
+            cursor += length
+        }
+        guard cursor == end, let (start, size) = signature,
+              start >= end, size >= 12, start + size <= data.count,
+              word(start) == 0xfade0cc0 else { return nil }
+        let total = word(start + 4)
+        let slots = word(start + 8)
+        guard total <= size, slots > 0, slots <= 128, 12 + 8 * slots <= total else { return nil }
+        var xml: Data?
+        for i in 0..<slots {
+            let entry = start + 12 + 8 * i
+            guard word(entry) == 5 else { continue }
+            let offset = word(entry + 4)
+            guard xml == nil, offset >= 12 + 8 * slots, offset + 8 <= total else { return nil }
+            let item = start + offset
+            let bytes = word(item + 4)
+            guard word(item) == 0xfade7171, bytes > 8, bytes <= 262144, offset + bytes <= total else { return nil }
+            xml = data.subdata(in: (item + 8)..<(item + bytes))
+        }
+        guard let xml, let fields = try? PropertyListSerialization.propertyList(from: xml, options: [], format: nil) as? [String: Any] else { return nil }
+        return fields["application-identifier"] as? String
+    }
+
     /// Only a new, device-local, non-secret probe may be added without an explicit group.
     /// Every subsequent read and all passcode operations use the validated group.
     public static func resolve(bundleId: String, legacyGroup: () -> String?) -> Result<String, Failure> {
         return self.resolve(bundleId: bundleId, legacyGroup: legacyGroup, operations: .system)
     }
 
-    static func resolve(bundleId: String, legacyGroup: () -> String?, operations: Operations) -> Result<String, Failure> {
+    static func resolve(bundleId: String, legacyGroup: () -> String?, operations: Operations, exactGroup: String? = nil) -> Result<String, Failure> {
         var defaultGroup: String?
         func probe(_ requested: String?) -> Result<String, Failure> {
             var query: Query = [
@@ -107,6 +195,7 @@ public enum HolygramStandaloneKeychain {
             return result
         }
 
+        if let exactGroup { return probe(exactGroup) }
         let initial = probe(nil)
         guard case let .failure(failure) = initial,
               failure.stage == "GROUP" ||

@@ -126,6 +126,66 @@ struct HolygramKeychainTests {
         for invalid in ["", "TEAM.*", "group." + bundle, "TEAM.shared." + bundle, "TEAM." + bundle + ".other", "*." + bundle] {
             precondition(!Keychain.isPrivate(invalid, bundleId: bundle))
         }
+        testPersonalIdentity()
         print("Standalone Keychain probes and scope checks passed.")
+    }
+
+    static func testPersonalIdentity() {
+        let id = "dev.example.owned.Holygram"
+        let signed = "NEWTEAM123." + id
+        let rejected: Result<String, Keychain.Failure> = .failure(.init(stage: "IDENTITY", status: nil))
+        var calls = [String]()
+        var deny = false
+        var wrongReturn = false
+        let ops = Keychain.Operations(add: { query in
+            precondition(query[kSecAttrAccessGroup as String] as? String == signed)
+            calls.append("add")
+            if deny { return (errSecMissingEntitlement, nil) }
+            return (errSecSuccess, wrongReturn ? "NEWTEAM123.other" : signed)
+        }, read: { query in
+            precondition(query[kSecAttrAccessGroup as String] as? String == signed)
+            calls.append("read")
+            return (errSecSuccess, Data([1]))
+        }, remove: { _ in
+            calls.append("remove")
+            return errSecSuccess
+        })
+        for invalid in ["", "com.apple.Test", "group.example", "a..b", "com.x.*", "com.x_t", "one", "ph.telegra.Telegraph", "org.steaqel.HolyGram.SignCheck"] {
+            precondition(Keychain.resolvePersonal(bundleId: invalid, appID: "NEWTEAM123." + invalid, operations: ops) == rejected)
+        }
+        for other in ["NEWTEAM123.*", "NEWTEAM123.some.other.app", "TEAM." + id, signed.lowercased(), signed + ".x"] {
+            precondition(Keychain.resolvePersonal(bundleId: id, appID: other, operations: ops) == rejected)
+        }
+        precondition(calls.isEmpty)
+        precondition(Keychain.resolvePersonal(bundleId: id, appID: signed, operations: ops) == .success(signed))
+        precondition(calls == ["add", "read", "remove"])
+        calls.removeAll()
+        deny = true
+        precondition(Keychain.resolvePersonal(bundleId: id, appID: signed, operations: ops) == .failure(.init(stage: "PRIVATE", status: errSecMissingEntitlement)))
+        precondition(calls == ["add"])
+        calls.removeAll()
+        deny = false
+        wrongReturn = true
+        precondition(Keychain.resolvePersonal(bundleId: id, appID: signed, operations: ops) == .failure(.init(stage: "GROUP", status: nil)))
+        precondition(calls == ["add", "remove"])
+
+        // Only the entitlement slot of a well-formed thin arm64 image is read.
+        let xml = try! PropertyListSerialization.data(fromPropertyList: ["application-identifier": signed], format: .xml, options: 0)
+        let length = UInt32(28 + xml.count)
+        var image = Data()
+        func add(_ word: UInt32) { withUnsafeBytes(of: word) { image.append(contentsOf: $0) } }
+        for word: UInt32 in [0xfeedfacf, 0x0100000c, 0, 2, 1, 16, 0, 0, 0x1d, 16, 48, length] { add(word.littleEndian) }
+        for word: UInt32 in [0xfade0cc0, length, 1, 5, 20, 0xfade7171, UInt32(xml.count + 8)] { add(word.bigEndian) }
+        image.append(xml)
+        precondition(Keychain.signedApplicationID(image) == signed)
+        for i in 0..<image.count {
+            precondition(Keychain.signedApplicationID(Data(image.prefix(i))) == nil)
+        }
+        for i in [0, 4, 16, 20, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72] {
+            var broken = image
+            broken.replaceSubrange(i..<(i + 4), with: [255, 255, 255, 255])
+            precondition(Keychain.signedApplicationID(broken) == nil)
+        }
+        print("Personal Bundle ID, malformed declarations, scope mismatch and denied Keychain checks passed.")
     }
 }

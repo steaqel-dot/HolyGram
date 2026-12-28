@@ -37,13 +37,14 @@ final class HolygramKeychainSmoke: UIResponder, UIApplicationDelegate {
     }
 
     static func verify() throws {
-        let id = "org.steaqel.HolyGram.Standalone"
+        let id = CommandLine.arguments.contains("--personal") ? "dev.example.owned.Holygram" : "org.steaqel.HolyGram.Standalone"
         precondition(Bundle.main.bundleIdentifier == id)
         mark("probe")
-        let probe = HolygramStandaloneKeychain.resolve(bundleId: id, legacyGroup: {
+        let probe = HolygramStandaloneKeychain.resolveForLaunch(bundleId: id, legacyGroup: {
             BuildConfig.keychainAccessGroup(baseAppBundleId: id)
         })
         let group = try probe.get()
+        precondition(group == "SIMTEAM123." + id)
         mark("passcode-environment")
         let environment = PasscodeEnvironment.shared
         try environment.configure(PasscodeConfiguration(appGroupIdentifier: "group." + id, processRole: .mainApp, usesPrivateStorage: true), privateAccessGroup: { group })
