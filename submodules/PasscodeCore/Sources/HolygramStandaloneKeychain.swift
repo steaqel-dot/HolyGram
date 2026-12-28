@@ -44,7 +44,7 @@ public enum HolygramStandaloneKeychain {
     }
 
     static func isPrivate(_ group: String, bundleId: String) -> Bool {
-        guard !bundleId.isEmpty, let seed = self.prefix(group) else { return false }
+        guard !bundleId.isEmpty, !bundleId.contains("*"), let seed = self.prefix(group) else { return false }
         // Use the spelling iOS actually returned. Some signers normalize the App ID.
         return group == seed + "." + bundleId || group == seed + "." + bundleId.lowercased()
     }
@@ -56,6 +56,7 @@ public enum HolygramStandaloneKeychain {
     }
 
     static func resolve(bundleId: String, legacyGroup: () -> String?, operations: Operations) -> Result<String, Failure> {
+        var defaultGroup: String?
         func probe(_ requested: String?) -> Result<String, Failure> {
             var query: Query = [
                 kSecClass as String: kSecClassGenericPassword,
@@ -77,6 +78,7 @@ public enum HolygramStandaloneKeychain {
             }
 
             // Match only our random account. Do not delete anything on a failed add.
+            if requested == nil { defaultGroup = returned }
             let group = returned ?? requested
             if let group, !group.isEmpty {
                 query[kSecAttrAccessGroup as String] = group
@@ -102,20 +104,44 @@ public enum HolygramStandaloneKeychain {
             guard cleanup == errSecSuccess || cleanup == errSecItemNotFound else {
                 return .failure(Failure(stage: "DELETE", status: cleanup))
             }
-            if requested == nil, case let .failure(error) = result, error.stage == "GROUP",
-               let group, let seed = self.prefix(group) {
-                // The first group in the signature can be shared. Test the private App ID separately.
-                return probe(seed + "." + bundleId)
-            }
             return result
         }
 
-        let result = probe(nil)
-        if case let .failure(error) = result,
-           (error.stage == "GROUP" || (error.stage == "ADD" && (error.status == errSecMissingEntitlement || error.status == errSecParam))),
-           let legacy = legacyGroup(), self.isPrivate(legacy, bundleId: bundleId) {
-            return probe(legacy)
+        let initial = probe(nil)
+        guard case let .failure(failure) = initial,
+              failure.stage == "GROUP" ||
+                (failure.stage == "ADD" && (failure.status == errSecMissingEntitlement || failure.status == errSecParam)) else {
+            return initial
         }
-        return result
+
+        // A shared default is only a prefix hint. Never put credentials in it.
+        // Only retry a denied add. A read, cleanup, or unexpected group failure
+        // must not silently open a different store.
+        var attempted = Set<String>()
+        var last = initial
+        func tryPrivateGroup(_ name: String) -> Result<String, Failure>? {
+            guard self.isPrivate(name, bundleId: bundleId), attempted.insert(name).inserted else { return nil }
+            let value = probe(name)
+            if case let .failure(error) = value, error.stage == "PRIVATE", error.status == errSecMissingEntitlement {
+                last = value
+                return nil
+            }
+            return value
+        }
+
+        if let group = defaultGroup, let seed = self.prefix(group) {
+            if let result = tryPrivateGroup(seed + "." + bundleId) { return result }
+            if let result = tryPrivateGroup(seed + "." + bundleId.lowercased()) { return result }
+        }
+        // BuildConfig may know a different App ID prefix. Check its candidate
+        // independently, with the same write/read/delete proof as above.
+        if let legacy = legacyGroup(), self.isPrivate(legacy, bundleId: bundleId),
+           let seed = self.prefix(legacy) {
+            if let result = tryPrivateGroup(legacy) { return result }
+            for suffix in [bundleId, bundleId.lowercased()] {
+                if let result = tryPrivateGroup(seed + "." + suffix) { return result }
+            }
+        }
+        return last
     }
 }

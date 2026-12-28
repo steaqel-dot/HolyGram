@@ -19,6 +19,25 @@ struct HolygramLaunchPolicyTests {
         let path = root.appendingPathComponent("telegram-data").path
         let file = URL(fileURLWithPath: path).appendingPathComponent(".tempkey")
         try Policy.preparePrivateRoot(path)
+        let original = "NEWTEAM123.org.steaqel.HolyGram.Standalone"
+        try Policy.requireSameKeychainGroup(in: root, verifiedGroup: original)
+        try Policy.requireSameKeychainGroup(in: root, verifiedGroup: original)
+        for changed in ["", "NEWTEAM123.*", original.lowercased(), "OLDTEAM321.org.steaqel.HolyGram.Standalone"] {
+            do {
+                try Policy.requireSameKeychainGroup(in: root, verifiedGroup: changed)
+                preconditionFailure("Changed Keychain scope accepted")
+            } catch let error as CocoaError where error.code == .fileReadCorruptFile {}
+            try Policy.requireSameKeychainGroup(in: root, verifiedGroup: original)
+        }
+        let scopeFile = root.appendingPathComponent(".holygram-keychain-scope")
+        try Data([0]).write(to: scopeFile)
+        do {
+            try Policy.requireSameKeychainGroup(in: root, verifiedGroup: original)
+            preconditionFailure("Invalid scope marker replaced")
+        } catch let error as CocoaError where error.code == .fileReadCorruptFile {
+            let after = try Data(contentsOf: scopeFile)
+            precondition(after == Data([0]))
+        }
         let key = Data(repeating: 1, count: 32)
         let salt = Data(repeating: 2, count: 16)
         precondition(!Policy.hasPersistedKey(path, key: key, salt: salt))

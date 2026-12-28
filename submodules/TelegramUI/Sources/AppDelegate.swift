@@ -682,6 +682,8 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                     hint = "Разблокируйте iPhone и заново откройте Holygram."
                 } else if failure.stage == "GROUP" {
                     hint = "Не удалось определить личную группу ключей Holygram."
+                } else if failure.stage == "PRIVATE" && failure.status == errSecMissingEntitlement {
+                    hint = "Подпись не даёт доступ к личной группе Keychain. Проверьте App ID и права в подписанном IPA. Не удаляйте приложение."
                 } else if failure.status == errSecMissingEntitlement {
                     hint = "iOS не разрешила доступ к личной группе ключей Holygram."
                 } else {
@@ -690,6 +692,16 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 return self.rejectHolygramLaunch(code + "\n" + hint)
             }
             return self.rejectHolygramLaunch("HG-KC-SETUP: Не удалось проверить связку ключей iOS.")
+        }
+        if standalone {
+            guard let verifiedGroup = privateGroup else {
+                return self.rejectHolygramLaunch("HG-KC-SETUP: Нет проверенной группы Keychain.")
+            }
+            do {
+                try HolygramLaunchPolicy.requireSameKeychainGroup(in: appGroupUrl, verifiedGroup: verifiedGroup)
+            } catch {
+                return self.rejectHolygramLaunch("HG-KC-CONTINUITY: Не удалось подтвердить прежнюю группу Keychain. Сохраните приложение и проверьте подпись.")
+            }
         }
         do {
             let environment = PasscodeEnvironment.shared

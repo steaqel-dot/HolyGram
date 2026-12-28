@@ -57,6 +57,7 @@ final class HolygramKeychainSmoke: UIResponder, UIApplicationDelegate {
         let previous = try? Data(contentsOf: root.appendingPathComponent(".tempkey"))
         mark("directory")
         try HolygramLaunchPolicy.preparePrivateRoot(root.path)
+        try HolygramLaunchPolicy.requireSameKeychainGroup(in: root.deletingLastPathComponent(), verifiedGroup: group)
         mark("generate-key")
         let params = BuildConfig.deviceSpecificEncryptionParameters(root.path, baseAppBundleId: id)
         precondition(HolygramLaunchPolicy.hasPersistedKey(root.path, key: params.key, salt: params.salt))

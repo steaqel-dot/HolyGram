@@ -31,7 +31,7 @@ struct HolygramKeychainTests {
                     precondition(requested == nil)
                     if add != errSecSuccess { return (add, nil) }
                 } else {
-                    precondition(adds == 2 && requested == own)
+                    precondition((adds == 2 && requested == own) || (adds == 3 && requested == normalized))
                     if explicit == nil { return (errSecMissingEntitlement, nil) }
                 }
                 precondition(active.insert(id).inserted)
@@ -74,6 +74,55 @@ struct HolygramKeychainTests {
         check("read error", first: own, read: errSecItemNotFound, expected: .failure(.init(stage: "READ", status: errSecItemNotFound)))
         check("wrong marker", first: own, marker: Data([2]), expected: .failure(.init(stage: "DATA", status: nil)))
         check("delete error", first: own, delete: errSecAuthFailed, expected: .failure(.init(stage: "DELETE", status: errSecAuthFailed)))
+        // Same denial as PRIVATE-34018-WOW, plus the cases that may recover.
+        func probeSequence(first: String, legacy: String?, allowed: String?,
+                           expected: [String], status: OSStatus = errSecMissingEntitlement,
+                           expectedFailure: String = "PRIVATE", returnedGroup: String? = nil) {
+            var attempts = [String]()
+            var live = [String: String]()
+            var reads = 0
+            let operations = Keychain.Operations(add: { query in
+                let account = query[kSecAttrAccount as String] as! String
+                let requested = query[kSecAttrAccessGroup as String] as? String
+                if let requested {
+                    precondition(Keychain.isPrivate(requested, bundleId: bundle))
+                    attempts.append(requested)
+                    guard requested == allowed else { return (status, nil) }
+                }
+                let actual = requested == nil ? first : (returnedGroup ?? requested!)
+                live[account] = actual
+                return (errSecSuccess, actual)
+            }, read: { query in
+                let account = query[kSecAttrAccount as String] as! String
+                let group = query[kSecAttrAccessGroup as String] as! String
+                precondition(live[account] == group && group == allowed)
+                reads += 1
+                return (errSecSuccess, Data([1]))
+            }, remove: { query in
+                let account = query[kSecAttrAccount as String] as! String
+                let group = query[kSecAttrAccessGroup as String] as! String
+                precondition(live.removeValue(forKey: account) == group)
+                return errSecSuccess
+            })
+            let value = Keychain.resolve(bundleId: bundle, legacyGroup: { legacy }, operations: operations)
+            precondition(live.isEmpty && attempts == expected)
+            if let allowed, returnedGroup == nil {
+                precondition(value == .success(allowed) && reads == 1)
+            } else {
+                let code: OSStatus? = expectedFailure == "GROUP" ? nil : status
+                precondition(value == .failure(.init(stage: expectedFailure, status: code)) && reads == 0)
+            }
+        }
+        let wildcard = "NEWTEAM123.*"
+        probeSequence(first: wildcard, legacy: own, allowed: nil, expected: [own, normalized])
+        probeSequence(first: wildcard, legacy: own, allowed: normalized, expected: [own, normalized])
+        let alternate = "OLDTEAM321." + bundle
+        probeSequence(first: wildcard, legacy: alternate, allowed: alternate, expected: [own, normalized, alternate])
+        probeSequence(first: wildcard, legacy: "OTHER.shared", allowed: nil, expected: [own, normalized])
+        probeSequence(first: wildcard, legacy: alternate, allowed: nil, expected: [own], status: errSecInteractionNotAllowed)
+        probeSequence(first: wildcard, legacy: alternate, allowed: own, expected: [own],
+                      expectedFailure: "GROUP", returnedGroup: "NEWTEAM123.shared")
+        precondition(!Keychain.isPrivate(wildcard, bundleId: "*"))
         for invalid in ["", "TEAM.*", "group." + bundle, "TEAM.shared." + bundle, "TEAM." + bundle + ".other", "*." + bundle] {
             precondition(!Keychain.isPrivate(invalid, bundleId: bundle))
         }

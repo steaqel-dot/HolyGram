@@ -17,9 +17,25 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             tests
+            tools/holygram
             submodules/BuildConfig
             submodules/PasscodeCore
             submodules/TelegramUI/Sources
+      - name: Test local signing plans with synthetic profiles
+        run: node --test tests/holygram_signing.test.cjs
+      - name: Test signed group resolution, isolation and Keychain failures
+        run: |
+          set -euo pipefail
+          xcrun swiftc -warnings-as-errors submodules/PasscodeCore/Sources/HolygramStandaloneKeychain.swift tests/HolygramKeychainTests.swift -o "$RUNNER_TEMP/keychain-test"
+          "$RUNNER_TEMP/keychain-test"
+
+      - name: Check private storage with the iPhone device SDK
+        run: python3 tests/holygram_keychain_simulator.py --device
+      - name: Verify startup policy
+        run: |
+          xcrun swiftc submodules/TelegramUI/Sources/HolygramLaunchPolicy.swift tests/HolygramLaunchPolicyTests.swift -o "$RUNNER_TEMP/launch-policy-test"
+          "$RUNNER_TEMP/launch-policy-test"
+
       - name: Verify private storage across two iPhone Simulator launches
         run: |
           xcodebuild -version
@@ -94,6 +110,8 @@ jobs:
           xcrun swiftc -typecheck -warnings-as-errors -I . Client.swift
           xcrun swiftc -frontend -parse "$GITHUB_WORKSPACE/submodules/TelegramUI/Sources/AppDelegate.swift"
 
+      - name: Test local signing plans with synthetic profiles
+        run: node --test tests/holygram_signing.test.cjs
       - name: Test signed group resolution, isolation and Keychain failures
         run: |
           set -euo pipefail

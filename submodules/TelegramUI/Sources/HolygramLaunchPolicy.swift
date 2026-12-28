@@ -9,6 +9,26 @@ enum HolygramLaunchPolicy {
             apiHash != String(repeating: "0", count: 32)
     }
 
+    // Called only after the standalone app has proved access to this exact
+    // group. This is a continuity marker, never an input to Keychain queries.
+    // An installation predating the marker records its first verified scope.
+    static func requireSameKeychainGroup(in directory: URL, verifiedGroup: String) throws {
+        guard !verifiedGroup.isEmpty, !verifiedGroup.contains("*") else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let url = directory.appendingPathComponent(".holygram-keychain-scope")
+        let expected = Data(verifiedGroup.utf8)
+        var stored: Data
+        do {
+            stored = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // Never replace an existing marker, even if another writer won.
+            try expected.write(to: url, options: .withoutOverwriting)
+            stored = try Data(contentsOf: url)
+        }
+        guard expected == stored else { throw CocoaError(.fileReadCorruptFile) }
+    }
+
     // The standalone app does not run the shared-container upgrade that normally
     // creates telegram-data. BuildConfig needs that directory for its lock and key.
     static func preparePrivateRoot(_ rootPath: String) throws {

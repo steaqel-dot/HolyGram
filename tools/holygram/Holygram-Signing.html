@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Holygram · Права подписи</title>
+<style>
+:root{font:17px/1.4 system-ui;color-scheme:light dark;--bg:#f2f2f7;--card:#fff;--muted:#555563;--blue:#1557c1;--err:#943515}
+@media(prefers-color-scheme:dark){:root{--bg:#101013;--card:#212125;--muted:#bebec9;--blue:#235fbe;--err:#ffab89}}
+body{background:var(--bg);margin:0 auto;max-width:510px;padding:calc(env(safe-area-inset-top) + 25px) 16px 42px}
+h1{font-size:30px;letter-spacing:-1px;line-height:1.1;margin:8px 0 16px}h2{font-size:18px;margin:0 0 8px}p{margin:6px 0 14px}
+small,footer{font-size:14px;color:var(--muted);display:block}section{background:var(--card);padding:18px;border-radius:20px;margin:14px 0;overflow-wrap:anywhere}
+label,a{display:block;text-align:center;background:var(--blue);color:white;padding:14px 8px;border-radius:13px;font-weight:600;text-decoration:none;cursor:pointer;position:relative;margin-top:14px}
+label:focus-within{outline:2px solid currentColor}input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.bad{color:var(--err)} hr{border:none;border-top:1px solid #8885;margin:18px 0}
+</style>
+</head>
+<body>
+<small>HOLYGRAM · iPHONE</small>
+<h1>Права для подписи</h1>
+<section>
+<p>Создаёт файл прав для подписывающего приложения. Можно выбрать сразу несколько профилей .mobileprovision.</p>
+<small>Обработка на устройстве. IPA, пароль и .p12 не нужны.</small>
+<label>Выбрать профили<input type="file" id="files" multiple></label>
+</section>
+<div aria-live="polite" id="results"></div>
+<footer>Используй файл только с тем профилем, для которого он создан. Сохрани исходный Bundle ID. Права следует заменить, без объединения. Файл содержит идентификаторы команды. Не отправляй его в чат.<br><br>Это проверка XML профиля. Она не подтверждает подлинность профиля, регистрацию iPhone, итоговую подпись или доступ к Keychain.</footer>
+<script>
+'use strict'
+const targets = [
+ ['Holygram','org.steaqel.HolyGram.Standalone'],
+ ['Holygram Check 1','org.steaqel.HolyGram.SignCheck']
+]
+function requireValue(ok,why='Не удалось прочитать XML профиля.'){
+ if(!ok) throw new Error(why)
+}
+function parseProfile(bytes){
+ const raw=new TextDecoder().decode(bytes)
+ const start=raw.indexOf('<plist'),end=raw.indexOf('</plist>',start)
+ requireValue(start>=0 && end>start && raw.lastIndexOf('<plist')===start && raw.lastIndexOf('</plist>')===end)
+ const doc=new DOMParser().parseFromString(raw.slice(start,end+8),'application/xml')
+ const root=doc.documentElement
+ requireValue(root.tagName==='plist' && root.children.length===1 && !doc.querySelector('parsererror'))
+ function decode(el,d){
+  requireValue(d<24)
+  const items=Array.from(el.children)
+  switch(el.tagName){
+   case 'dict':{
+    const obj=Object.create(null)
+    requireValue(items.length%2===0)
+    for(let i=0;i<items.length;i+=2){
+     requireValue(items[i].tagName==='key' && !items[i].children.length)
+     const key=items[i].textContent
+     requireValue(!Object.hasOwn(obj,key))
+     obj[key]=decode(items[i+1],d+1)
+    }
+    return obj
+   }
+   case 'array': return items.map(c=>decode(c,d+1))
+   case 'true': case 'false': requireValue(!items.length);return el.tagName==='true'
+   case 'string':case 'date':requireValue(!items.length);return el.textContent
+   case 'data':return {size:el.textContent.trim().length}
+   case 'integer':case 'real':return Number(el.textContent)
+   default: throw new Error('Неизвестное поле профиля.')
+  }
+ }
+ return decode(root.children[0],0)
+}
+function plan(p,now=Date.now()){
+ const app='application-identifier',team='com.apple.developer.team-identifier',kc='keychain-access-groups'
+ const e=p?.Entitlements
+ const valid=x=>typeof x==='string' && /^[A-Z0-9]{10}$/.test(x)
+ requireValue(e && typeof e[app]==='string' && Array.isArray(p.ApplicationIdentifierPrefix) &&
+   Array.isArray(p.TeamIdentifier) && valid(e[team]) && p.TeamIdentifier.includes(e[team]),'Не удалось подтвердить команду профиля.')
+ const prefix=p.ApplicationIdentifierPrefix.filter(x=>valid(x) && e[app].startsWith(x+'.'))
+ requireValue(prefix.length===1,'Не удалось определить префикс App ID.')
+ requireValue(Date.parse(p.CreationDate)<=now && Date.parse(p.ExpirationDate)>now,'Профиль вне срока действия или даты не читаются.')
+ requireValue(Array.isArray(p.Platform) && p.Platform.includes('iOS'),'Требуется профиль iOS.')
+ requireValue(p.ProvisionsAllDevices===true || (Array.isArray(p.ProvisionedDevices) && p.ProvisionedDevices.some(x=>typeof x==='string' && x.length>0)),'Нет разрешения на установку для тестирования.')
+ requireValue(Array.isArray(p.DeveloperCertificates) && p.DeveloperCertificates.some(c=>c?.size>120),'В профиле не найден сертификат.')
+ requireValue(e[kc]===undefined || (Array.isArray(e[kc]) && e[kc].every(x=>typeof x==='string')),'Не удалось прочитать правила Keychain.')
+ const seed=prefix[0]+'.'
+ function permits(rule,id){
+  return rule===id || (rule.startsWith(seed) && rule.endsWith('.*') &&
+   rule.indexOf('*')===rule.length-1 && id.startsWith(rule.slice(0,-1)))
+ }
+ return targets.map(([name,bundle])=>{
+  const id=seed+bundle
+  if(!permits(e[app],id))return {name,bundle,reason:e[app].includes('*')?'Этот шаблон App ID не охватывает приложение.':'В профиле задан другой App ID.'}
+  // App ID is an implicit access group. Request one explicit group only when permitted.
+  const explicit=!!e[kc]?.some(rule=>permits(rule,id))
+  const group=explicit?'<key>'+kc+'</key><array><string>'+id+'</string></array>':''
+  const xml='<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'+
+   '<key>'+app+'</key><string>'+id+'</string><key>'+team+'</key><string>'+e[team]+'</string>'+
+   group+'</dict></plist>\n'
+  return {name,bundle,explicit,xml}
+ })
+}
+</script>
+<script>
+const files=document.getElementById('files'),results=document.getElementById('results')
+let generation=0
+const urls=[]
+function reset(){
+ generation++
+ urls.splice(0).forEach(url=>URL.revokeObjectURL(url))
+ results.replaceChildren()
+ files.value=''
+}
+function add(parent,tag,text){
+ const el=document.createElement(tag)
+ el.textContent=text
+ parent.append(el)
+ return el
+}
+window.addEventListener('pagehide',reset)
+files.onchange=async()=>{
+ const chosen=Array.from(files.files)
+ reset()
+ const ticket=generation
+ if(chosen.length>12){add(results,'section','Выбери до 12 профилей.');return}
+ for(const [i,f] of chosen.entries()){
+  const section=add(results,'section','')
+  add(section,'h2','Профиль '+(i+1)+' · '+f.name)
+  try{
+   requireValue(/\.mobileprovision$/i.test(f.name) && f.size>0 && f.size<=5000000,'Нужен профиль .mobileprovision до 5 МБ.')
+   const bytes=await f.arrayBuffer()
+   if(ticket!==generation)return
+   const plans=plan(parseProfile(bytes))
+   for(const row of plans){
+    add(section,'hr','')
+    add(section,'strong',row.name)
+    add(section,'small',row.bundle)
+    if(row.reason){add(section,'p',row.reason).className='bad';continue}
+    add(section,'p',row.explicit?'Одна отдельная группа Keychain.':'Личная группа через App ID.')
+    const a=add(section,'a','Сохранить права · '+row.name)
+    a.download=(row.name==='Holygram'?'Holygram':'HolyCheck1')+'-P'+(i+1)+'.plist'
+    a.href=URL.createObjectURL(new Blob([row.xml],{type:'application/octet-stream'}))
+    urls.push(a.href)
+   }
+   if(plans.every(r=>r.reason))add(section,'small','Файлы не созданы. Для этих идентификаторов нужен совместимый профиль.')
+  }catch(e){
+   if(ticket!==generation)return
+   add(section,'p',e.name==='Error'?e.message:'Ошибка чтения профиля.').className='bad'
+  }
+ }
+}
+</script>
+</body></html>
