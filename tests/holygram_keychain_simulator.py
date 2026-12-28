@@ -71,7 +71,10 @@ def build(work, files, sdk, app=None, bundle=BUNDLE):
         "-Xlinker", entitlement, "-o", app / "Smoke")
     if "IOSSIMULATOR" not in run("xcrun", "vtool", "-show-build", app / "Smoke"):
         raise RuntimeError("Expected Simulator executable")
-    run("codesign", "--force", "--sign", "-", "--entitlements", entitlement, app)
+    # Preserve the original simulator control signing path. Only the second
+    # identity needs an XML signature slot in addition to the Simulator section.
+    flags = [] if bundle == BUNDLE else ["--entitlements", entitlement]
+    run("codesign", "--force", "--sign", "-", *flags, app)
     run("codesign", "--verify", "--strict", app)
 
 
@@ -84,8 +87,8 @@ def main(work):
         return
     devices = json.loads(run("xcrun", "simctl", "list", "devices", "available", "-j"))["devices"]
     options = [(runtime, device["deviceTypeIdentifier"]) for runtime, rows in devices.items()
-               if runtime.endswith(".iOS-27-2")
-               for device in rows if device.get("deviceTypeIdentifier", "").endswith(".iPhone-17e")]
+               if ".iOS-18-" in runtime
+               for device in rows if ".iPhone-" in device.get("deviceTypeIdentifier", "")]
     if not options:
         raise RuntimeError("No usable iPhone Simulator runtime")
     # Keep the simulated OS and device fixed for this CI branch.
@@ -113,7 +116,9 @@ def main(work):
                         run("xcrun", "simctl", "launch", udid, bundle, mode, *args, timeout=120)
                         break
                     except subprocess.CalledProcessError:
-                        if attempt == 2 or result.is_file():
+                        if result.is_file():
+                            break
+                        if attempt == 2:
                             raise
                         time.sleep(8)
                 deadline = time.monotonic() + 75
