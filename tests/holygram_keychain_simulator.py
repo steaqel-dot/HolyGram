@@ -50,12 +50,22 @@ def build(work, files, sdk, app=None, bundle=BUNDLE):
         "CFBundleExecutable": "Smoke", "CFBundleName": "Smoke", "CFBundleIdentifier": bundle,
         "CFBundlePackageType": "APPL", "CFBundleVersion": "1", "CFBundleShortVersionString": "1.0",
         "CFBundleInfoDictionaryVersion": "6.0", "CFBundleDevelopmentRegion": "en",
+        "UIApplicationSceneManifest": {
+            "UIApplicationSupportsMultipleScenes": False,
+            "UISceneConfigurations": {"UIWindowSceneSessionRoleApplication": [
+                {"UISceneConfigurationName": "Default", "UISceneDelegateClassName": "HolygramSmokeScene"}
+            ]}
+        },
         "UILaunchScreen": {}, "CFBundleSupportedPlatforms": ["iPhoneSimulator"], "MinimumOSVersion": "17.0",
         "UIDeviceFamily": [1], "LSRequiresIPhoneOS": True,
     }))
     # Simulator-only identity, never copied to the IPA. No shared app group.
     entitlement = work / "sim.plist"
-    entitlement.write_bytes(plistlib.dumps({"application-identifier": "SIMTEAM123." + bundle}))
+    rights = {"application-identifier": "SIMTEAM123." + bundle}
+    if bundle != BUNDLE:
+        # A separate first group must never absorb the passcode or wallet key.
+        rights["keychain-access-groups"] = ["SIMTEAM123.synthetic-shared"]
+    entitlement.write_bytes(plistlib.dumps(rights))
     run(*swift, obj, "-framework", "Security", "-framework", "UIKit",
         "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements",
         "-Xlinker", entitlement, "-o", app / "Smoke")
@@ -74,11 +84,11 @@ def main(work):
         return
     devices = json.loads(run("xcrun", "simctl", "list", "devices", "available", "-j"))["devices"]
     options = [(runtime, device["deviceTypeIdentifier"]) for runtime, rows in devices.items()
-               if ".iOS-" in runtime and int(runtime.split(".iOS-")[1].split("-")[0]) >= 17
-               for device in rows if ".iPhone-" in device.get("deviceTypeIdentifier", "")]
+               if runtime.endswith(".iOS-27-2")
+               for device in rows if device.get("deviceTypeIdentifier", "").endswith(".iPhone-17e")]
     if not options:
         raise RuntimeError("No usable iPhone Simulator runtime")
-    # Prefer a small phone on a preinstalled runtime to limit runner memory pressure.
+    # Keep the simulated OS and device fixed for this CI branch.
     runtime, model = min(options, key=lambda pair: ("iPhone-SE" not in pair[1], pair[0], "Pro" in pair[1], pair[1]))
     print("Storage check:", runtime, model, flush=True)
     cases = [(BUNDLE, []), ("dev.example.owned.Holygram", ["--personal"])]

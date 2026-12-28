@@ -3,19 +3,22 @@ import Foundation
 import Security
 import UIKit
 
-@main
-final class HolygramKeychainSmoke: UIResponder, UIApplicationDelegate {
+@objc(HolygramSmokeScene)
+final class HolygramSmokeScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
 
-    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        let window = UIWindow(frame: UIScreen.main.bounds)
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: scene)
         window.rootViewController = UIViewController()
         self.window = window
         window.makeKeyAndVisible()
         DispatchQueue.main.async { HolygramKeychainSmoke.runChecks() }
-        return true
     }
+}
 
+@main
+final class HolygramKeychainSmoke: UIResponder, UIApplicationDelegate {
     // simctl can miss console output when a process finishes before it attaches.
     static func mark(_ stage: String) {
         let path = NSHomeDirectory() + "/Documents/result"
