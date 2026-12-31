@@ -256,30 +256,59 @@ jobs:
           HOLYGRAM_ARCHIVE_PASSWORD: ${{ secrets.HOLYGRAM_ARCHIVE_PASSWORD }}
         run: python3 .github/scripts/iphone_api.py configure
 
+      - name: Build and validate real standalone entitlements
+        run: |
+          set -euo pipefail
+          # The synthetic preflight uses a different Bazel configuration.
+          # Explicitly materialize the real target; an unsigned app build need
+          # not expose this standalone entitlement file under bazel-bin.
+          python3 -u build-system/Make/Make.py build \
+            --configurationPath="$RUNNER_TEMP/iphone.json" \
+            --xcodeManagedCodesigning --configuration=debug_arm64 \
+            --target=//Telegram:TelegramEntitlements \
+            --buildNumber="$GITHUB_RUN_NUMBER" > "$RUNNER_TEMP/personal.log" 2>&1
+          entitlements=bazel-bin/Telegram/TelegramEntitlements.entitlements
+          test -s "$entitlements" || { echo "::error::Real entitlements target did not produce its plist"; exit 1; }
+          plutil -lint "$entitlements"
+          python3 - "$entitlements" <<'REALENT'
+          import plistlib, sys
+          with open(sys.argv[1], "rb") as file:
+              entitlements = plistlib.load(file)
+          assert "com.apple.security.application-groups" not in entitlements, "Unexpected App Group entitlement"
+          assert "aps-environment" not in entitlements, "Unexpected push entitlement"
+          assert entitlements.get("application-identifier", "").split(".", 1)[-1] == "org.steaqel.HolyGram.Standalone", "Unexpected standalone application identifier"
+          REALENT
+          cp "$entitlements" "$RUNNER_TEMP/standalone-real.entitlements"
+          echo "Verified real standalone entitlements before compiling."
+
       - name: Compile the standalone iOS device target without extensions
         run: |
           set -euo pipefail
           python3 -u build-system/Make/Make.py build \
             --configurationPath="$RUNNER_TEMP/iphone.json" \
             --xcodeManagedCodesigning --configuration=debug_arm64 \
-            --buildNumber="$GITHUB_RUN_NUMBER" > "$RUNNER_TEMP/personal.log" 2>&1
+            --buildNumber="$GITHUB_RUN_NUMBER" >> "$RUNNER_TEMP/personal.log" 2>&1
 
       - name: Verify the IPA, startup configuration, resources and standalone packaging
         run: |
           set -euo pipefail
-          entitlements=bazel-bin/Telegram/TelegramEntitlements.entitlements
-          test -s "$entitlements"
+          entitlements="$RUNNER_TEMP/standalone-real.entitlements"
+          test -s "$entitlements" || { echo "::error::Validated real entitlements snapshot missing"; exit 1; }
           plutil -lint "$entitlements"
-          python3 - "$entitlements" <<'REALENT'
-          import plistlib, sys
-          with open(sys.argv[1], "rb") as file:
-              entitlements = plistlib.load(file)
-          assert "com.apple.security.application-groups" not in entitlements
-          assert "aps-environment" not in entitlements
-          assert entitlements.get("application-identifier", "").split(".", 1)[-1] == "org.steaqel.HolyGram.Standalone"
-          REALENT
+          # If the app invocation also materialized the explicit target,
+          # require its semantic contents to match the real pre-build target.
+          python3 - "$entitlements" <<'CHECKENT'
+          import pathlib, plistlib, sys
+          expected = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())
+          assert "com.apple.security.application-groups" not in expected
+          assert "aps-environment" not in expected
+          assert expected.get("application-identifier", "").split(".", 1)[-1] == "org.steaqel.HolyGram.Standalone"
+          actual = pathlib.Path("bazel-bin/Telegram/TelegramEntitlements.entitlements")
+          if actual.is_file():
+              assert plistlib.loads(actual.read_bytes()) == expected, "App build entitlements differ from validated real target"
+          CHECKENT
           archive=bazel-bin/Telegram/Telegram.ipa
-          test -s "$archive"
+          test -s "$archive" || { echo "::error::Compiled app IPA missing"; exit 1; }
           out="$RUNNER_TEMP/ipa-check"
           mkdir -p "$out"
           ditto -x -k "$archive" "$out"
