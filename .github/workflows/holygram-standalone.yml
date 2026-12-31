@@ -132,6 +132,9 @@ jobs:
           xcrun swiftc submodules/AccountContext/Sources/HolyVisual.swift tests/HolyVisualTests.swift -o "$RUNNER_TEMP/holyvisual-test"
           "$RUNNER_TEMP/holyvisual-test"
           xcrun swiftc -typecheck submodules/TelegramUI/Sources/HolyLockPIN.swift
+          python3 build-system/Make/PostboxImportCheck.py
+          xcrun swiftc -frontend -parse submodules/AccountContext/Sources/HolyVisualDirect.swift \
+            submodules/TelegramCore/Sources/TelegramEngine/Messages/HolyVisualMessaging.swift
 
       - name: Check HolyVoice processing, preview and call audio
         run: |

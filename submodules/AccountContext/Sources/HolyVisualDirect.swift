@@ -1,7 +1,6 @@
 import Foundation
 import Display
 import UIKit
-import Postbox
 import SwiftSignalKit
 import TelegramCore
 
@@ -16,6 +15,10 @@ public enum HolyVisualDirect {
     // Only an unmodified personal text can use this renderer. Never create a
     // TelegramMediaAction or grant any entitlement to a real collectible.
     public static func chatCard(account: Account, message: EngineRawMessage) -> HolyVisual.Card? {
+        return chatCard(account: account, message: EngineMessage(message))
+    }
+
+    private static func chatCard(account: Account, message: EngineMessage) -> HolyVisual.Card? {
         guard message.text.hasPrefix(HolyVisual.giftGreeting + "\n"),
               message.id.namespace == Namespaces.Message.Cloud,
               message.id.peerId.namespace == Namespaces.Peer.CloudUser,
@@ -28,11 +31,11 @@ public enum HolyVisualDirect {
                   $0 is ReplyMessageAttribute
               }) else { return nil }
         if message.flags.contains(.Incoming) {
-            guard let author = message.author as? TelegramUser, author.id == message.id.peerId,
+            guard case let .user(author)? = message.author, author.id == message.id.peerId,
                   author.botInfo == nil else { return nil }
         } else {
             guard message.author?.id == account.peerId,
-                  let target = message.peers[message.id.peerId] as? TelegramUser,
+                  case let .user(target)? = message.enginePeers[message.id.peerId],
                   target.botInfo == nil else { return nil }
         }
         return HolyVisual.load(account.id.int64).visibleTransfer(message.text, timestamp: message.timestamp)
@@ -90,11 +93,7 @@ public enum HolyVisualDirect {
         dialog.addAction(UIAlertAction(title: "Отмена", style: .cancel))
         dialog.addAction(UIAlertAction(title: "Передать подарок", style: .default) { [weak host] _ in
             guard let host, HolyVisual.load(id).hasTransferSource(card), active.insert(key).inserted else { return }
-            let check = account.postbox.transaction { transaction -> Bool in
-                guard let stored = transaction.getPeer(user.id) as? TelegramUser,
-                      stored.accessHash != nil, allowed(stored) else { return false }
-                return true
-            }
+            let check = context.engine.messages.holyVisualCanSendPersonalText(peerId: user.id)
             let finish: (Bool) -> Void = { [weak host] success in
                 guard active.remove(key) != nil else { return }
                 var message = "Отправить не удалось. Подарок остался у вас."
@@ -113,11 +112,7 @@ public enum HolyVisualDirect {
             }
             let _ = (check |> deliverOnMainQueue).startStandalone(next: { ok in
                 guard ok, HolyVisual.load(id).hasTransferSource(card) else { finish(false); return }
-                let payload = StandaloneSendEnqueueMessage(content: .text(text: .init(string: text, entities: [])), replyToMessageId: nil)
-                let delivery = standaloneSendEnqueueMessages(
-                    accountPeerId: account.peerId, postbox: account.postbox, network: account.network,
-                    stateManager: account.stateManager, auxiliaryMethods: account.auxiliaryMethods,
-                    peerId: user.id, threadId: nil, messages: [payload])
+                let delivery = context.engine.messages.holyVisualSendPersonalText(peerId: user.id, text: text)
                 let _ = (delivery |> deliverOnMainQueue).startStandalone(next: { status in
                     if case .done = status { finish(true) }
                 }, error: { _ in finish(false) }, completed: { finish(false) })
@@ -131,23 +126,14 @@ public enum HolyVisualDirect {
     public static func ingest(account: Account, ids: [EngineMessage.Id]) {
         let id = account.id.int64
         guard !ids.isEmpty, HolyVisual.load(id).acceptsTransfers else { return }
-        let query = account.postbox.transaction { transaction -> [(Int64, Int32, Int32, String)] in
-            var results: [(Int64, Int32, Int32, String)] = []
-            for key in ids {
-                guard let source = transaction.getMessage(key), source.flags.contains(.Incoming),
-                      transaction.isPeerContact(peerId: key.peerId),
-                      let user = source.author as? TelegramUser, user.flags.contains(.mutualContact),
-                      chatCard(account: account, message: source) != nil else { continue }
-                results.append((key.peerId.toInt64(), key.id, source.timestamp, source.text))
-            }
-            return results
-        }
+        let query = TelegramEngine(account: account).messages.holyVisualIncomingContactMessages(ids: ids)
         let _ = (query |> deliverOnMainQueue).startStandalone(next: { records in
             guard !records.isEmpty else { return }
             var current = HolyVisual.load(id)
             var changed = false
-            for (peer, message, timestamp, text) in records {
-                if current.receiveTransfer(text, from: peer, message: message, timestamp: timestamp) { changed = true }
+            for message in records where chatCard(account: account, message: message) != nil {
+                if current.receiveTransfer(message.text, from: message.id.peerId.toInt64(),
+                                           message: message.id.id, timestamp: message.timestamp) { changed = true }
             }
             if changed { current.save(id) }
         })
