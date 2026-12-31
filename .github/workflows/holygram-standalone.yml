@@ -140,8 +140,15 @@ jobs:
           "$RUNNER_TEMP/holyvisual-test"
           xcrun swiftc -typecheck submodules/TelegramUI/Sources/HolyLockPIN.swift
 
-      - name: Check HolyVoice processing
-        run: python3 tests/test_holyvoice.py
+      - name: Check HolyVoice processing, preview and call audio
+        run: |
+          set -euo pipefail
+          python3 tests/test_holyvoice.py
+          python3 tests/test_holyvoice_preview.py
+          python3 tests/test_holyvoice_calls.py
+          xcrun swiftc -frontend -parse \
+            submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/{HolyModPanel,HolyModController,HolyVoicePreview,HolyVisualController}.swift \
+            submodules/TelegramUI/Components/Chat/ChatMessageGiftBubbleContentNode/Sources/HolyVisualGiftPresentation.swift
 
       - name: Fetch pinned submodules
         run: |
@@ -167,14 +174,44 @@ jobs:
           rules.write_text(data.replace(match, match.replace("is_device:", "is_device and ctx.file.provisioning_profile:")))
           PY
 
+      - name: Download and verify the pinned Bazel binary
+        run: |
+          set -euo pipefail
+          pin=$(python3 -c 'import json; print(json.load(open("versions.json"))["bazel"])')
+          version="${pin%%:*}"
+          digest="${pin#*:}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          test "$(uname -m)" = arm64
+          mkdir -p build-input
+          filename="bazel-${version}-darwin-arm64"
+          tmp=$(mktemp "$RUNNER_TEMP/bazel.XXXXXX")
+          trap 'rm -f "$tmp"' EXIT
+          curl --fail --location --silent --show-error --retry 4 --retry-all-errors \
+            --connect-timeout 15 --max-time 180 \
+            "https://github.com/bazelbuild/bazel/releases/download/$version/$filename" -o "$tmp"
+          printf '%s  %s\n' "$digest" "$tmp" | shasum -a 256 -c -
+          chmod u+x "$tmp"
+          mv "$tmp" "build-input/$filename"
+          "build-input/$filename" --version
+
       - name: Build and validate standalone entitlements before compiling the application
         run: |
           set -euo pipefail
+          echo "Building the explicit entitlements target"
+          set +e
           python3 -u build-system/Make/Make.py build \
             --configurationPath="$RUNNER_TEMP/iphone.json" \
             --xcodeManagedCodesigning --configuration=debug_arm64 \
             --target=//Telegram:TelegramEntitlements \
             --buildNumber="$GITHUB_RUN_NUMBER" > "$RUNNER_TEMP/entitlements.log" 2>&1
+          result=$?
+          set -e
+          if [ "$result" -ne 0 ]; then
+            echo "::error::Make/Bazel entitlements target exited $result before plist validation"
+            exit "$result"
+          fi
+          echo "Entitlements target compiled; checking generated plist"
           # The generated entitlements must request no App Group. Signing still has to grant the private Keychain.
           entitlements=bazel-bin/Telegram/TelegramEntitlements.entitlements
           test -s "$entitlements" || { echo "::error::Bazel did not produce the explicit entitlements target"; exit 1; }
@@ -248,6 +285,7 @@ jobs:
           check_bundle "$app"
           check_bundle "$app/Frameworks/TelegramUIFramework.framework"
           cp "$archive" "$RUNNER_TEMP/HolyGram-unsigned.ipa"
+          echo "Source commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           shasum -a 256 "$RUNNER_TEMP/HolyGram-unsigned.ipa" >> "$GITHUB_STEP_SUMMARY"
           echo 'Standalone personal IPA; no app-group-dependent extensions or push. Signing and on-device launch validation are still required.' >> "$GITHUB_STEP_SUMMARY"
 
@@ -278,8 +316,51 @@ jobs:
               if not path.is_file():
                   continue
               seen = set()
+              # Print fixed categories and public source locations only. Never echo
+              # a raw line, command, configuration value, URL, API key or hash.
+              categories = (
+                  ("Could not resolve", "Make executable resolution failed"),
+                  ("not a valid bazel binary", "Bazel executable/version check failed"),
+                  ("does not match SHA256", "Bazel executable checksum mismatch"),
+                  ("Required bazel version", "Required Bazel version mismatch"),
+                  ("Required Xcode version", "Required Xcode version mismatch"),
+                  ("Could not parse the Xcode version", "Xcode version could not be read"),
+                  ("Could not find a valid aps-environment", "Make signing configuration initialization failed"),
+                  ("FileNotFoundError:", "Python file missing"),
+                  ("PermissionError:", "Python permission error"),
+                  ("JSONDecodeError:", "Python JSON decode error"),
+                  ("CalledProcessError:", "Make subprocess failed"),
+                  ("ModuleNotFoundError:", "Python module missing"),
+                  ("Traceback (most recent call last)", "Python exception"),
+                  ("Error downloading", "Bazel dependency download failed"),
+                  ("UnknownHostException", "Network hostname resolution failed"),
+                  ("SSLHandshakeException", "Network TLS handshake failed"),
+                  ("Connection timed out", "Dependency network timeout"),
+                  ("no such package", "Bazel package resolution failed"),
+                  ("no such target", "Bazel target resolution failed"),
+                  ("does not contain a target named", "Bazel target missing"),
+                  ("error loading package", "Bazel package loading failed"),
+                  ("cycle in dependency graph", "Bazel dependency cycle"),
+                  ("Error in fail:", "Build rule rejected configuration"),
+                  ("syntax error", "Build rule syntax error"),
+                  ("Analysis of target", "Bazel target analysis failed"),
+                  ("Unrecognized option", "Bazel command-line option rejected"),
+                  ("Failed to start server", "Bazel server could not start"),
+                  ("Server terminated abruptly", "Bazel server stopped unexpectedly"),
+                  ("No space left on device", "Disk space exhausted"),
+                  ("Undefined symbols for architecture", "Linker: unresolved symbols"),
+                  ("OutOfMemoryError", "Bazel JVM out of memory"),
+              )
               with path.open(errors="replace") as lines:
                   for line in lines:
+                      for needle, tag in categories:
+                          if needle.lower() in line.lower():
+                              seen.add(tag)
+                      config = re.search(r"(?:^|/)([A-Za-z_][A-Za-z_0-9+.-]{0,90}\.(?:bzl|bazel|py)|BUILD):(\d{1,6})(?::(\d{1,5}))?", line)
+                      if config and ("ERROR:" in line or "error:" in line):
+                          name, row, col = config.groups()
+                          if name == "BUILD" or any(pathlib.Path("build-system").glob("**/" + name)) or any(pathlib.Path("Telegram").glob("**/" + name)):
+                              seen.add(f"{name}:{row}:{col or '0'} (build configuration)")
                       hit = re.search(r"(?:^|/)([A-Za-z_][A-Za-z_0-9+.-]{0,90}\.swift):(\d{1,6}):(\d{1,5}): (?:fatal )?error:", line)
                       if hit:
                           name, row, col = hit.groups()
@@ -291,9 +372,10 @@ jobs:
                           seen.add("Disk space exhausted")
                       elif "Undefined symbols for architecture" in line:
                           seen.add("Linker: unresolved symbols")
-                      if len(seen) >= 15:
-                          break
-              for line in sorted(seen):
+              if not seen:
+                  seen.add("No safe diagnostic category matched")
+              print("::notice::Diagnostics for " + log)
+              for line in sorted(seen)[:25]:
                   print("::error::" + line)
           PY
 
