@@ -378,6 +378,11 @@ final class GiftOptionsScreenComponent: Component {
                         let visual = HolyVisual.load(account)
                         if visual.enabled {
                             guard let host = controller.view.window?.rootViewController, host.presentedViewController == nil else { return }
+                            if let availability = gift.availability, availability.resale > 0,
+                               availability.remains == 0 || self.starsFilter == .resale || gift.perUserLimit?.remains == 0 {
+                                mainController.push(context.sharedContext.makeGiftStoreController(context: context, peerId: component.peerId, gift: gift))
+                                return
+                            }
                             var symbol = "🎁"
                             for attribute in gift.file.attributes {
                                 if case let .Sticker(emoji, _, _) = attribute, !emoji.isEmpty {
@@ -387,8 +392,8 @@ final class GiftOptionsScreenComponent: Component {
                             }
                             let personal = peer.id == context.account.peerId
                             let price = Int64(gift.price)
-                            let label = personal ? "Добавить себе" : "Создать карточку"
-                            let detail = personal ? "Подарок появится в вашей витрине." : "Карточка останется в HolyVisual. Можно открыть чат с новым черновиком или скопировать текст."
+                            let label = personal ? "Добавить себе" : "Подготовить подарок"
+                            let detail = personal ? "Подарок появится в вашей витрине." : "Подарок останется у вас в HolyVisual до подтверждения отправки. Списываются только декоративные Stars."
                             let dialog = UIAlertController(title: symbol + "  " + (gift.title ?? "Подарок") + "  #" + String(visual.nextNumber), message: "HolyVisual · ⭐ " + String(visual.stars) + "\n" + detail, preferredStyle: .alert)
                             let create = UIAlertAction(title: label + " · ⭐ " + String(price), style: .default) { [weak host] _ in
                                 var latest = HolyVisual.load(account)
@@ -396,17 +401,11 @@ final class GiftOptionsScreenComponent: Component {
                                 latest.save(account)
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                                     guard let host, host.presentedViewController == nil else { return }
-                                    let receipt = UIAlertController(title: card.symbol + "  #" + String(card.number), message: personal ? "Добавлено в витрину HolyVisual" : "Новый черновик заменит текущий текст в чате. Отправку нужно подтвердить в чате. Получатель удерживает сообщение для добавления.", preferredStyle: .alert)
                                     if !personal {
-                                        if let navigation = mainController.navigationController as? NavigationController {
-                                            receipt.addAction(UIAlertAction(title: "Открыть чат с черновиком", style: .default) { [weak navigation] _ in
-                                                guard let navigation, HolyVisual.load(account).enabled else { return }
-                                                let input = ChatTextInputState(inputText: NSAttributedString(string: card.text))
-                                                context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigation, context: context, chatLocation: .peer(peer), updateTextInputState: input))
-                                            })
-                                        }
-                                        receipt.addAction(UIAlertAction(title: "Скопировать карточку", style: .default) { _ in UIPasteboard.general.string = card.text })
+                                        HolyVisualDirect.confirm(context: context, host: host, peer: peer, card: card)
+                                        return
                                     }
+                                    let receipt = UIAlertController(title: card.symbol + "  #" + String(card.number), message: "Добавлено в витрину HolyVisual", preferredStyle: .alert)
                                     receipt.addAction(UIAlertAction(title: "Закрыть", style: .cancel))
                                     host.present(receipt, animated: true)
                                 }

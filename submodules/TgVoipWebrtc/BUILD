@@ -370,6 +370,7 @@ objc_library(
         "PublicHeaders",
     ],
     deps = [
+        "//submodules/OpusBinding",
         "//third-party/webrtc",
         "//third-party/webrtc:webrtc_objc",
         "//submodules/MtProtoKit:MtProtoKit",

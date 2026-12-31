@@ -150,6 +150,7 @@ public final class AccountContextImpl: AccountContext {
     public let starsContext: StarsContext?
     public let tonContext: StarsContext?
     public let walletContext: WalletContext?
+    private let holyVisualInbox = MetaDisposable()
     private let walletTonConnectDisposable = MetaDisposable()
     private let widgetWalletDisposable = MetaDisposable()
     private let walletTonConnectDecisionDisposable = MetaDisposable()
@@ -733,9 +734,18 @@ public final class AccountContextImpl: AccountContext {
                 return try await requestPasscodeAuthentication(context: self, scope: .resource(namespace: request.namespace), lifetime: request.lifetime, biometricReason: self.sharedContext.currentPresentationData.with { $0 }.strings.Wallet_AuthenticationReason, authenticateBiometrics: authenticateBiometrics)
             }
         }
+        if !temp {
+            self.holyVisualInbox.set((account.stateManager.notificationMessages
+            |> deliverOnMainQueue).startStrict(next: { [weak account] groups in
+                guard let account else { return }
+                let ids = groups.flatMap { $0.0 }.filter { $0.text.hasPrefix(HolyVisual.giftGreeting) }.map { $0.id }
+                if !ids.isEmpty { HolyVisualDirect.ingest(account: account, ids: ids) }
+            }))
+        }
     }
 
     deinit {
+        self.holyVisualInbox.dispose()
         MessageWidgetAppConfiguration.set(nil, owner: self.messageWidgetSwitchesOwner)
         if self.walletContext != nil {
             self.account.walletTransferTasksRunning.set(.single(false))

@@ -29,6 +29,7 @@
 #include "platform/darwin/iOS/tgcalls_audio_device_module_ios.h"
 #include "platform/darwin/iOS/tgcalls_voice_processing_audio_unit.h"
 #include "SharedAudioDeviceMixer.h"
+#include "HolyCallAudio.h"
 #include "BroadcastAudioCoreBridge.h"
 #include "BroadcastPlayoutObserver.h"
 #include "BroadcastAudioChildModule.h"
@@ -139,7 +140,7 @@ public:
     
 public:
     virtual webrtc::scoped_refptr<tgcalls::WrappedAudioDeviceModule> audioDeviceModule() = 0;
-    virtual webrtc::scoped_refptr<tgcalls::WrappedAudioDeviceModule> makeChildAudioDeviceModule(bool isActive) = 0;
+    virtual webrtc::scoped_refptr<tgcalls::WrappedAudioDeviceModule> makeChildAudioDeviceModule(bool isActive, std::shared_ptr<holy::Control> voice = nullptr) = 0;
     // Starts the real device, retrying a bounded number of times on failure. Idempotent once running.
     virtual void start() = 0;
     // Stops the real device for good; later start() calls are ignored.
@@ -668,11 +669,91 @@ private:
     tgcalls_ios::SharedAudioDeviceMixer _mixer;
 };
 
+// Each private call owns a capture filter, including when the underlying ADM
+// is also serving a conference. Incoming audio is forwarded without processing.
+class HolyTransport final : public webrtc::AudioTransport {
+    holy::Capture _capture;
+    webrtc::AudioTransport *_next;
+public:
+    HolyTransport(std::shared_ptr<holy::Control> control, webrtc::AudioTransport *next)
+        : _capture(std::move(control)), _next(next) {}
+
+    int32_t RecordedDataIsAvailable(
+        const void *samples, size_t frames, size_t bytes, size_t channels, uint32_t rate,
+        uint32_t delay, int32_t drift, uint32_t level, bool key, uint32_t &updated) override {
+        auto filtered = _capture.process(samples, frames, bytes, channels, rate);
+        if (!filtered) { updated = level; return 0; }
+        return _next->RecordedDataIsAvailable(filtered, frames, bytes, channels, rate,
+            delay, drift, level, key, updated);
+    }
+
+    int32_t RecordedDataIsAvailable(
+        const void *samples, size_t frames, size_t bytes, size_t channels, uint32_t rate,
+        uint32_t delay, int32_t drift, uint32_t level, bool key, uint32_t &updated,
+        std::optional<int64_t> timestamp) override {
+        auto filtered = _capture.process(samples, frames, bytes, channels, rate);
+        if (!filtered) { updated = level; return 0; }
+        return _next->RecordedDataIsAvailable(filtered, frames, bytes, channels, rate,
+            delay, drift, level, key, updated, timestamp);
+    }
+
+    int32_t NeedMorePlayData(size_t n, size_t bytes, size_t channels, uint32_t rate,
+        void *data, size_t &out, int64_t *elapsed, int64_t *ntp) override {
+        return _next->NeedMorePlayData(n, bytes, channels, rate, data, out, elapsed, ntp);
+    }
+    void PullRenderData(int bits, int rate, size_t channels, size_t frames, void *data,
+        int64_t *elapsed, int64_t *ntp) override {
+        _next->PullRenderData(bits, rate, channels, frames, data, elapsed, ntp);
+    }
+};
+
+class HolyPrivateDevice : public webrtc::tgcalls_ios_adm::AudioDeviceModuleIOS {
+    std::shared_ptr<holy::Control> _control;
+    std::unique_ptr<HolyTransport> _transport;
+public:
+    explicit HolyPrivateDevice(std::shared_ptr<holy::Control> control)
+        : AudioDeviceModuleIOS(false, false, false, 1), _control(std::move(control)) {}
+    ~HolyPrivateDevice() override {
+        AudioDeviceModuleIOS::Terminate();
+    }
+    int32_t RegisterAudioCallback(webrtc::AudioTransport *callback) override {
+        std::unique_ptr<HolyTransport> next;
+        if (callback) next = std::make_unique<HolyTransport>(_control, callback);
+        int32_t result = AudioDeviceModuleIOS::RegisterAudioCallback(next.get());
+        if (result == 0) _transport = std::move(next);
+        return result;
+    }
+};
+
+static void HolyLoadCallSettings(const std::shared_ptr<holy::Control> &control) {
+    NSDictionary *settings = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"HolyGram.callVoice.v1"];
+    HGVoiceParams p = {};
+    if ([settings[@"id"] isKindOfClass:NSString.class]) {
+        p.depth = 1.0f;
+        p.speed = 1.0f;
+        p.pitch = [settings[@"pitch"] floatValue];
+        p.bass = [settings[@"bass"] floatValue];
+        p.echo = [settings[@"echo"] floatValue];
+        p.room = [settings[@"room"] floatValue];
+        p.drive = [settings[@"drive"] floatValue];
+        p.robot = [settings[@"robot"] floatValue];
+        p.flutter = [settings[@"flutter"] floatValue];
+        p.chorus = [settings[@"chorus"] floatValue];
+        p.cutoff = [settings[@"cutoff"] floatValue];
+        p.highpass = [settings[@"highpass"] floatValue];
+        p.crush = [settings[@"crush"] floatValue];
+        p.glitch = [settings[@"glitch"] floatValue];
+        p.tune = [settings[@"tune"] floatValue];
+        p.breath = [settings[@"breath"] floatValue];
+    }
+    control->set(p);
+}
+
 class WrappedChildAudioDeviceModule : public tgcalls::DefaultWrappedAudioDeviceModule {
 public:
-    WrappedChildAudioDeviceModule(webrtc::scoped_refptr<WrappedAudioDeviceModuleIOS> impl, bool isActive) :
+    WrappedChildAudioDeviceModule(webrtc::scoped_refptr<WrappedAudioDeviceModuleIOS> impl, bool isActive, std::shared_ptr<holy::Control> voice) :
     tgcalls::DefaultWrappedAudioDeviceModule(impl),
-    _isActive(isActive) {
+    _isActive(isActive), _voice(std::move(voice)) {
     }
     
     virtual ~WrappedChildAudioDeviceModule() {
@@ -685,10 +766,16 @@ public:
     
     virtual int32_t RegisterAudioCallback(webrtc::AudioTransport *audioCallback) override {
         auto previousAudioCallback = _audioCallback;
+        std::unique_ptr<HolyTransport> next;
+        if (audioCallback && _voice) {
+            next = std::make_unique<HolyTransport>(_voice, audioCallback);
+            audioCallback = next.get();
+        }
         _audioCallback = audioCallback;
 
         // Registered whether active or not: an inactive child joins the mix when setIsActive(true) arrives.
         ((WrappedAudioDeviceModuleIOS *)WrappedInstance().get())->UpdateAudioCallback(previousAudioCallback, audioCallback, _isActive);
+        _transport = std::move(next); // Previous proxy was detached under the mixer lock.
 
         return 0;
     }
@@ -707,6 +794,8 @@ public:
 private:
     webrtc::AudioTransport *_audioCallback = nullptr;
     bool _isActive = false;
+    std::shared_ptr<holy::Control> _voice;
+    std::unique_ptr<HolyTransport> _transport;
 };
 
 class SharedAudioDeviceModuleImpl: public tgcalls::SharedAudioDeviceModule {
@@ -744,8 +833,8 @@ public:
         return _audioDeviceModule;
     }
     
-    webrtc::scoped_refptr<tgcalls::WrappedAudioDeviceModule> makeChildAudioDeviceModule(bool isActive) override {
-        return webrtc::make_ref_counted<WrappedChildAudioDeviceModule>(_audioDeviceModule, isActive);
+    webrtc::scoped_refptr<tgcalls::WrappedAudioDeviceModule> makeChildAudioDeviceModule(bool isActive, std::shared_ptr<holy::Control> voice) override {
+        return webrtc::make_ref_counted<WrappedChildAudioDeviceModule>(_audioDeviceModule, isActive, std::move(voice));
     }
     
     virtual void start() override {
@@ -1611,6 +1700,8 @@ tgcalls::VideoCaptureInterfaceObject *GetVideoCaptureAssumingSameThread(tgcalls:
     NSTimeInterval _callConnectTimeout;
     NSTimeInterval _callPacketTimeout;
     
+    std::shared_ptr<holy::Control> _holyVoice;
+    id _holyObserver;
     std::unique_ptr<tgcalls::Instance> _tgVoip;
     bool _didStop;
     
@@ -1940,6 +2031,12 @@ static void (*InternalVoipLoggingFunction)(NSString *) = NULL;
         }
         
         __weak OngoingCallThreadLocalContextWebrtc *weakSelf = self;
+        auto voice = std::make_shared<holy::Control>();
+        _holyVoice = voice;
+        _holyObserver = [NSNotificationCenter.defaultCenter addObserverForName:@"HolyGram.callVoice.changed" object:nil queue:nil usingBlock:^(NSNotification *note) {
+            HolyLoadCallSettings(voice);
+        }];
+        HolyLoadCallSettings(voice);
         _tgVoip = tgcalls::Meta::Create([version UTF8String], (tgcalls::Descriptor){
             .version = [version UTF8String],
             .config = config,
@@ -2063,12 +2160,12 @@ static void (*InternalVoipLoggingFunction)(NSString *) = NULL;
                     }
                 }];
             },
-            .createAudioDeviceModule = [weakSelf, queue, audioDeviceModule](webrtc::TaskQueueFactory *taskQueueFactory) -> webrtc::scoped_refptr<webrtc::AudioDeviceModule> {
+            .createAudioDeviceModule = [weakSelf, queue, audioDeviceModule, voice](webrtc::TaskQueueFactory *taskQueueFactory) -> webrtc::scoped_refptr<webrtc::AudioDeviceModule> {
                 if (audioDeviceModule) {
                     return audioDeviceModule->getSyncAssumingSameThread()->audioDeviceModule();
                 } else {
                     webrtc::Thread *audioDeviceModuleThread = webrtc::Thread::Current();
-                    auto resultModule = webrtc::make_ref_counted<webrtc::tgcalls_ios_adm::AudioDeviceModuleIOS>(false, false, false, 1);
+                    auto resultModule = webrtc::make_ref_counted<HolyPrivateDevice>(voice);
                     [queue dispatch:^{
                         __strong OngoingCallThreadLocalContextWebrtc *strongSelf = weakSelf;
                         if (strongSelf) {
@@ -2079,9 +2176,9 @@ static void (*InternalVoipLoggingFunction)(NSString *) = NULL;
                     return resultModule;
                 }
             },
-            .createWrappedAudioDeviceModule = [audioDeviceModule](webrtc::TaskQueueFactory *taskQueueFactory) -> webrtc::scoped_refptr<tgcalls::WrappedAudioDeviceModule> {
+            .createWrappedAudioDeviceModule = [audioDeviceModule, voice](webrtc::TaskQueueFactory *taskQueueFactory) -> webrtc::scoped_refptr<tgcalls::WrappedAudioDeviceModule> {
                 if (audioDeviceModule) {
-                    auto result = audioDeviceModule->getSyncAssumingSameThread()->makeChildAudioDeviceModule(true);
+                    auto result = audioDeviceModule->getSyncAssumingSameThread()->makeChildAudioDeviceModule(true, voice);
                     return result;
                 } else {
                     return nullptr;
@@ -2114,6 +2211,7 @@ static void (*InternalVoipLoggingFunction)(NSString *) = NULL;
 }
 
 - (void)dealloc {
+    if (_holyObserver) [NSNotificationCenter.defaultCenter removeObserver:_holyObserver];
     if (InternalVoipLoggingFunction) {
         InternalVoipLoggingFunction(@"OngoingCallThreadLocalContext: dealloc");
     }
@@ -2318,6 +2416,7 @@ static void (*InternalVoipLoggingFunction)(NSString *) = NULL;
 }
 
 - (void)setIsMuted:(bool)isMuted {
+    if (_holyVoice) _holyVoice->mute(isMuted);
     if (_tgVoip) {
         _tgVoip->setMuteMicrophone(isMuted);
     }

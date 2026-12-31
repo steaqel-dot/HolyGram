@@ -1,6 +1,7 @@
 #include "HGVoice.h"
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct {
     HGVoiceParams p;
@@ -10,9 +11,7 @@ typedef struct {
     uint32_t tick;
 } Voice;
 
-void *HGVoiceCreate(HGVoiceParams p) {
-    Voice *v = calloc(1, sizeof(Voice));
-    if (!v) return NULL;
+static void configure(Voice *v, HGVoiceParams p) {
     v->p = p;
     v->p.depth = fminf(1, fmaxf(0, p.depth));
     v->p.speed = 1 + v->p.depth * (fminf(1.4f, fmaxf(.7f, p.speed)) - 1);
@@ -20,7 +19,19 @@ void *HGVoiceCreate(HGVoiceParams p) {
     v->p.cutoff = p.cutoff > 0 ? 1 - expf(-p.cutoff * .0001309f) : 1;
     v->p.highpass = 1 - expf(-p.highpass * .0001309f);
     v->correction = 1;
+}
+
+void *HGVoiceCreate(HGVoiceParams p) {
+    Voice *v = calloc(1, sizeof(Voice));
+    if (v) configure(v, p);
     return v;
+}
+
+void HGVoiceResetForCall(void *state, HGVoiceParams p) {
+    if (!state) return;
+    memset(state, 0, sizeof(Voice));
+    p.speed = 1.f;
+    configure((Voice *)state, p);
 }
 void HGVoiceDestroy(void *state) { free(state); }
 
@@ -55,7 +66,7 @@ static float tuning(Voice *v) {
     }
     if (!period) return 1;
     float note = 12 * log2f(48000 / (period * 440));
-    return exp2f((roundf(note) - note) / 12);
+    return exp2f((3 * roundf(note / 3) - note) / 12);
 }
 
 static float filter(Voice *v, float x) {
@@ -80,10 +91,18 @@ static float filter(Voice *v, float x) {
     if (p.robot) y *= 1 + p.robot * (sinf((k % 48000) * .010864675f) - 1);
     if (p.drive) y = tanhf(y * (1 + 9*p.drive)) / (1 + p.drive);
     if (p.crush) {
-        if (!(k % 6)) v->held = roundf(y * 128) / 128;
-        y = v->held;
+        if (!(k % 10)) v->held = roundf(y * 48) / 48;
+        y += p.crush * (v->held - y);
     }
-    if (p.glitch && k % 19200 < 3200) y = .8f * v->dry[(k - 800*(1 + (k%3200)/800)) & 4095];
+    if (p.glitch) {
+        // Repeat one 20 ms fragment three times, fading the splice edges.
+        unsigned t = k % 14400;
+        if (t >= 960 && t < 3840) {
+            unsigned edge = t % 960;
+            float wet = fminf(1, fminf(edge, 959 - edge) / 48) * p.glitch;
+            y += wet * (v->dry[(k - t + edge) & 4095] - y);
+        }
+    }
     if (p.room) {
         float r = .52f*v->room[(k-1741)&4095] + .48f*v->room[(k-3089)&4095];
         v->room[k&4095] = y + .62f*r;
@@ -107,6 +126,12 @@ size_t HGVoiceProcess(void *state, const int16_t *input, size_t count, int16_t *
         float y = filter(v, x);
         while (v->next < 1) {
             float z = v->p.speed == 1 ? y : v->previous + (y-v->previous)*(float)v->next;
+            // Soft knee above -3 dBFS. Keep the zero-depth bypass bit exact.
+            float peak = fabsf(z);
+            if (peak > .70f) {
+                float excess = peak - .70f;
+                z = copysignf(.70f + .26f * excess / (.26f + excess), z);
+            }
             output[written++] = (int16_t)lrintf(fmaxf(-32768, fminf(32767, 32768*z)));
             v->next += v->p.speed;
         }

@@ -34,6 +34,7 @@ final class CallControllerNodeV2: ViewControllerTracingNode, CallControllerNodeP
     private let statusBar: StatusBar
     private let call: PresentationCall
     
+    private let holyCallButton = UIButton(type: .system)
     private let containerView: UIView
     private let callScreen: PrivateCallScreen
     private var callScreenState: PrivateCallScreen.State?
@@ -125,6 +126,14 @@ final class CallControllerNodeV2: ViewControllerTracingNode, CallControllerNodeP
         
         self.view.addSubview(self.containerView)
         self.containerView.addSubview(self.callScreen)
+        self.holyCallButton.layer.cornerRadius = 22
+        self.holyCallButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        self.holyCallButton.titleLabel?.lineBreakMode = .byTruncatingTail
+        self.holyCallButton.isHidden = true
+        self.holyCallButton.addTarget(self, action: #selector(self.chooseHolyVoice), for: .touchUpInside)
+        self.containerView.addSubview(self.holyCallButton)
+        NotificationCenter.default.addObserver(self, selector: #selector(self.holyVoiceDidChange(_:)), name: HolyCallVoice.changed, object: nil)
+        self.updateHolyVoice()
         
         // UIKit posts orientation changes only while someone generates them; the camera capturer
         // does so only while the local camera is on, and the remote video must follow the phone
@@ -348,6 +357,35 @@ final class CallControllerNodeV2: ViewControllerTracingNode, CallControllerNodeP
             let height = videoDebugOverlay.layout(width: area.width)
             videoDebugOverlay.frame = CGRect(origin: area.origin, size: CGSize(width: area.width, height: height))
         }
+    }
+
+
+    @objc private func holyVoiceDidChange(_ note: Notification) { self.updateHolyVoice() }
+
+    private func updateHolyVoice() {
+        let active = HolyCallVoice.selected != "original"
+        self.holyCallButton.backgroundColor = active ? .systemBlue : UIColor(white: 0, alpha: 0.46)
+        self.holyCallButton.setTitleColor(.white, for: .normal)
+        self.holyCallButton.setTitle(active ? HolyCallVoice.title : "HolyVoice", for: .normal)
+        self.holyCallButton.accessibilityLabel = "Голос в звонках, " + HolyCallVoice.title
+    }
+
+    @objc private func chooseHolyVoice() {
+        let sheet = ActionSheetController(presentationData: self.presentationData)
+        var items: [ActionSheetItem] = [ActionSheetTextItem(title: "Голос для этого и следующих личных звонков")]
+        let selected = HolyCallVoice.selected
+        for voice in HolyCallVoice.options {
+            items.append(ActionSheetButtonItem(title: (voice.id == selected ? "✓ " : "") + voice.title, color: .accent, action: { [weak sheet] in
+                sheet?.dismissAnimated()
+                HolyCallVoice.select(voice.id)
+            }))
+        }
+        sheet.setItemGroups([ActionSheetItemGroup(items: items), ActionSheetItemGroup(items: [
+            ActionSheetButtonItem(title: self.presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak sheet] in
+                sheet?.dismissAnimated()
+            })
+        ])])
+        self.present?(sheet)
     }
 
     // The controls apply to this phone's camera only; the peer decodes what arrives.
@@ -977,6 +1015,12 @@ final class CallControllerNodeV2: ViewControllerTracingNode, CallControllerNodeP
                 fold = division
             }
             self.callScreen.sideColumnBackButtonFrame = layout.sideColumnNavigationButtonFrame
+            self.holyCallButton.frame = CGRect(x: callScreenInsets.left + 14, y: callScreenInsets.top + 54, width: 102, height: 44)
+            if case .active = callScreenState.lifecycleState {
+                self.holyCallButton.isHidden = false
+            } else {
+                self.holyCallButton.isHidden = true
+            }
             if let videoDebugOverlay = self.videoDebugOverlay {
                 // Under the screen's top row (back button, title), across the band.
                 let sideInset: CGFloat = 16.0

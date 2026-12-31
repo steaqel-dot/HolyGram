@@ -3,7 +3,8 @@ import UIKit
 
 final class HolyGhostController: UITableViewController {
     private let account: Int64
-    private let groups: [[(flag: HolyGhostSettings, title: String, detail: String)]] = [
+    private let archiveOnly: Bool
+    private var groups: [[(flag: HolyGhostSettings, title: String, detail: String)]] = [
         [
             (.hideReads, "Скрывать прочтение", "При открытии обычного чата сообщения останутся непрочитанными. После выключения открытый чат может стать прочитанным."),
             (.hideOnline, "Скрывать «в сети»", "Не сообщать о присутствии с этого устройства. Отправка сообщений и другие сеансы могут показать активность."),
@@ -15,7 +16,8 @@ final class HolyGhostController: UITableViewController {
         ]
     ]
 
-    init(account: Int64) {
+    init(account: Int64, archiveOnly: Bool = false) {
+        self.archiveOnly = archiveOnly
         self.account = account
         if #available(iOS 13.0, *) { super.init(style: .insetGrouped) }
         else { super.init(style: .grouped) }
@@ -25,7 +27,8 @@ final class HolyGhostController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        self.title = "HolyGhost"
+        if archiveOnly { self.groups = Array(self.groups.suffix(1)) }
+        self.title = archiveOnly ? "Удалённые" : "HolyGhost"
         self.tableView.rowHeight = UITableView.automaticDimension
         self.tableView.estimatedRowHeight = 92
         self.tableView.allowsSelection = false
@@ -40,11 +43,11 @@ final class HolyGhostController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        return section == 0 ? "Режим призрака" : "На этом устройстве"
+        return section == 0 && !archiveOnly ? "Режим призрака" : "На этом устройстве"
     }
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        if section == 0 {
+        if section == 0 && !archiveOnly {
             return "Действует для текущего аккаунта. Telegram запрещает изменение статусов и может ограничить доступ приложения. Прослушивание медиа и явные команды прочтения учитываются отдельно."
         }
         return "Только уже загруженные сообщения. Без секретных чатов, исчезающих и защищённых материалов. Медиа зависят от кэша. Выключение не стирает копии. Удалить их можно вручную в чате."

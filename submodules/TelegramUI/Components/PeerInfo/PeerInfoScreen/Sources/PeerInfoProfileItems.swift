@@ -18,6 +18,31 @@ import PeerNameColorItem
 import BoostLevelIconComponent
 import PeerInfoData
 
+// Profile ornament for the HolyVisual section only. Never changes PeerVerification.
+func holyMajorIcon() -> UIImage {
+    return UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { _ in
+        let seal = UIBezierPath()
+        for i in 0..<24 {
+            let angle = CGFloat(i) * .pi / 12
+            let r: CGFloat = i % 2 == 0 ? 12 : 10
+            let point = CGPoint(x: 12 + cos(angle) * r, y: 12 + sin(angle) * r)
+            if i == 0 { seal.move(to: point) } else { seal.addLine(to: point) }
+        }
+        seal.close()
+        UIColor(red: 0.13, green: 0.58, blue: 0.98, alpha: 1).setFill()
+        seal.fill()
+        let crown = UIBezierPath()
+        crown.move(to: CGPoint(x: 5, y: 9))
+        for point in [CGPoint(x: 9, y: 11), CGPoint(x: 12, y: 6), CGPoint(x: 15, y: 11),
+                      CGPoint(x: 19, y: 9), CGPoint(x: 17, y: 16), CGPoint(x: 7, y: 16)] {
+            crown.addLine(to: point)
+        }
+        crown.close()
+        UIColor.white.setFill()
+        crown.fill()
+    }
+}
+
 private let enabledPublicBioEntities: EnabledEntityTypes = [.allUrl, .mention, .hashtag]
 private let enabledPrivateBioEntities: EnabledEntityTypes = [.internalUrl, .mention, .hashtag]
 
@@ -985,11 +1010,21 @@ func infoItems(
             summary.append("Рейтинг " + String(state.rating))
             if !privacy.hideStars { summary.append("⭐ " + String(state.stars)) }
             summary.append("Gram " + String(state.gram))
-            let showcase = state.gifts.prefix(6).map { $0.symbol + " #" + String($0.number) }.joined(separator: "   ")
-            items[.holyVisual]!.append(PeerInfoScreenDisclosureItem(id: 0, text: state.badge ? "👻 HolyVisual" : "HolyVisual", action: { [weak interaction] in
-                openHolyVisual(context.account.id.int64, interaction: interaction)
+            let showcase = state.gifts.prefix(6).map { $0.caption }.joined(separator: "   ")
+            items[.holyVisual]!.append(PeerInfoScreenDisclosureItem(id: 0, text: state.badge ? "👻 HolyVisual" : "HolyVisual", icon: state.major ? holyMajorIcon() : nil, action: { [weak interaction] in
+                openHolyVisual(context, interaction: interaction)
             }))
             items[.holyVisual]!.append(PeerInfoScreenCommentItem(id: 1, text: summary.joined(separator: "  ·  ") + (showcase.isEmpty ? "" : "\n" + showcase)))
+        }
+    } else if case let .user(user) = data.peer {
+        let state = HolyVisual.load(context.account.id.int64)
+        if let shelf = state.shelf(peer: user.id.toInt64()) {
+            var lines = ["HolyVisual · сохранённый снимок"]
+            if shelf.major {
+                items[.holyVisual]!.append(PeerInfoScreenDisclosureItem(id: 0, text: "HolyVisual", icon: holyMajorIcon(), hasArrow: false, action: nil))
+            }
+            for card in shelf.cards { lines.append(card.caption + " · " + card.detail) }
+            items[.holyVisual]!.append(PeerInfoScreenCommentItem(id: 1, text: lines.joined(separator: "\n")))
         }
     }
 

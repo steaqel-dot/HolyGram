@@ -3,7 +3,14 @@ import AccountContext
 
 public func presentHolyStudio(from source: UIViewController, ghostAccount: Int64? = nil, privacy: (() -> Void)? = nil, visual: (() -> Void)? = nil) {
     guard let root = source.view.window?.rootViewController, root.presentedViewController == nil else { return }
-    let studio = HolyStudioController(ghostAccount: ghostAccount, privacy: privacy, visual: visual)
+    let studio: UIViewController
+    if #available(iOS 13.0, *), let account = ghostAccount, let privacy {
+        studio = HolySettingsHome(account: account, privacy: privacy, visual: visual) { all in
+            HolyStudioController(ghostAccount: all ? account : nil, privacy: all ? privacy : nil, visual: all ? visual : nil)
+        }
+    } else {
+        studio = HolyStudioController(ghostAccount: ghostAccount, privacy: privacy, visual: visual)
+    }
     root.present(UINavigationController(rootViewController: studio), animated: true)
 }
 
@@ -57,7 +64,7 @@ private final class HolyStudioController: UITableViewController {
     private enum Row {
         case option(String, String)
         case ghost(Int64)
-        case preview, intensity, privacy, visual, save, reset
+        case calls, preview, intensity, privacy, visual, save, reset
         case knob(String, WritableKeyPath<HolyMix, Float>, ClosedRange<Float>, String)
     }
 
@@ -66,6 +73,8 @@ private final class HolyStudioController: UITableViewController {
     private let ghostAccount: Int64?
     private let visual: (() -> Void)?
     private let privacy: (() -> Void)?
+    private let clip = HolyVoiceClip()
+    private lazy var audition = HolyVoicePreview(clip: clip, call: false)
     private let tabs = UISegmentedControl(items: ["Голоса", "Избранное", "Конструктор"])
 
     init(ghostAccount: Int64?, privacy: (() -> Void)?, visual: (() -> Void)?) {
@@ -79,18 +88,32 @@ private final class HolyStudioController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        self.title = self.privacy == nil ? "HolyVoice Studio" : "HolyMod"
+        self.title = self.privacy == nil ? "HolyVoice" : "HolyMod"
         self.navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(self.close))
         self.tabs.selectedSegmentIndex = 0
         self.tabs.addTarget(self, action: #selector(self.switchTab), for: .valueChanged)
-        let header = UIView(frame: CGRect(x: 0, y: 0, width: self.view.bounds.width, height: 54))
-        self.tabs.frame = header.bounds.insetBy(dx: 16, dy: 10)
+        let header = UIView(frame: CGRect(x: 0, y: 0, width: self.view.bounds.width, height: 198))
+        audition.frame = CGRect(x: 16, y: 8, width: header.bounds.width - 32, height: 136)
+        audition.autoresizingMask = [.flexibleWidth]
+        header.addSubview(audition)
+        self.tabs.frame = CGRect(x: 16, y: 154, width: header.bounds.width - 32, height: 34)
         self.tabs.autoresizingMask = [.flexibleWidth]
         header.addSubview(self.tabs)
         self.tableView.tableHeaderView = header
         self.tableView.rowHeight = UITableView.automaticDimension
         self.tableView.estimatedRowHeight = 52
         self.refreshRows()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        audition.refresh()
+        self.refreshRows()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        audition.stop()
     }
 
     @objc private func close() { self.dismiss(animated: true) }
@@ -101,7 +124,7 @@ private final class HolyStudioController: UITableViewController {
 
     private func refreshRows() {
         let current = self.model.all.first { $0.id == self.model.selected }?.title ?? (self.model.selected == "custom" ? "Мой микс" : "Без эффекта")
-        self.sections = [(current, [.option("original", "Без эффекта"), .preview, .intensity])]
+        self.sections = [(current, [.option("original", "Без эффекта"), .preview, .intensity, .calls])]
         if self.visual != nil && self.tabs.selectedSegmentIndex == 0 { self.sections.insert(("HolyVisual", [.visual]), at: 1) }
         if let account = self.ghostAccount, self.tabs.selectedSegmentIndex == 0 {
             self.sections.insert(("HolyGhost", [.ghost(account)]), at: 1)
@@ -162,6 +185,12 @@ private final class HolyStudioController: UITableViewController {
         case let .option(id, title):
             cell.textLabel?.text = (self.model.favorites.contains(id) ? "★  " : "") + title
             cell.accessoryType = self.model.selected == id ? .checkmark : .none
+        case .calls:
+            let row = UITableViewCell(style: .value1, reuseIdentifier: nil)
+            row.textLabel?.text = "Голос в звонках"
+            row.detailTextLabel?.text = HolyCallVoice.title
+            row.accessoryType = .disclosureIndicator
+            return row
         case .preview:
             cell.textLabel?.text = "Прослушать перед отправкой"
             let toggle = UISwitch()
@@ -215,6 +244,9 @@ private final class HolyStudioController: UITableViewController {
             self.model.selected = id
             self.model.save()
             self.refreshRows()
+            audition.audition()
+        case .calls:
+            self.navigationController?.pushViewController(HolyCallVoiceList(clip: clip), animated: true)
         case .reset:
             self.model.resetMix()
             self.model.save()
@@ -268,5 +300,51 @@ private final class HolyStudioController: UITableViewController {
         let result = UISwipeActionsConfiguration(actions: actions)
         result.performsFirstActionWithFullSwipe = false
         return result
+    }
+}
+
+private final class HolyCallVoiceList: UITableViewController {
+    private let voices = HolyCallVoice.options
+    private let audition: HolyVoicePreview
+    init(clip: HolyVoiceClip) {
+        self.audition = HolyVoicePreview(clip: clip, call: true)
+        if #available(iOS 13.0, *) { super.init(style: .insetGrouped) }
+        else { super.init(style: .grouped) }
+        self.title = "Голос в звонках"
+    }
+    required init?(coder: NSCoder) { return nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let header = UIView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 150))
+        audition.frame = header.bounds.insetBy(dx: 16, dy: 7)
+        audition.autoresizingMask = [.flexibleWidth]
+        header.addSubview(audition)
+        tableView.tableHeaderView = header
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        audition.stop()
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { return voices.count }
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        return "Личные звонки во всех аккаунтах"
+    }
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        return "Эффект меняет только твой голос. Скорость речи сохраняется. Выбор действует и для следующих звонков. Эффекты не гарантируют анонимность."
+    }
+    override func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        let voice = voices[path.row]
+        cell.textLabel?.text = voice.title
+        cell.accessoryType = voice.id == HolyCallVoice.selected ? .checkmark : .none
+        return cell
+    }
+    override func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
+        HolyCallVoice.select(voices[path.row].id)
+        tableView.reloadData()
+        audition.audition()
     }
 }
