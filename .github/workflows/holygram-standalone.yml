@@ -121,13 +121,6 @@ jobs:
       - name: Check private storage with the iPhone device SDK
         run: python3 tests/holygram_keychain_simulator.py --device
 
-      - name: Require valid personal Telegram API credentials before compiling
-        env:
-          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
-          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
-          HOLYGRAM_ARCHIVE_PASSWORD: ${{ secrets.HOLYGRAM_ARCHIVE_PASSWORD }}
-        run: python3 .github/scripts/iphone_api.py configure
-
       - name: Verify startup policy
         run: |
           xcrun swiftc submodules/TelegramUI/Sources/HolygramLaunchPolicy.swift tests/HolygramLaunchPolicyTests.swift -o "$RUNNER_TEMP/launch-policy-test"
@@ -195,10 +188,18 @@ jobs:
           mv "$tmp" "build-input/$filename"
           "build-input/$filename" --version
 
-      - name: Build and validate standalone entitlements before compiling the application
+      - name: Build and validate standalone entitlements with synthetic API values
         run: |
           set -euo pipefail
-          echo "Building the explicit entitlements target"
+          # At this point iphone.json contains only the synthetic bootstrap values.
+          # No personal API credentials have been loaded by any build step.
+          python3 - <<'PREFLIGHT'
+          import json, os
+          from pathlib import Path
+          cfg = json.loads((Path(os.environ["RUNNER_TEMP"]) / "iphone.json").read_text())
+          assert cfg["api_id"] == "0" and cfg["api_hash"] == "0" * 32
+          PREFLIGHT
+          echo "Building the explicit entitlements target (synthetic API configuration)"
           set +e
           python3 -u build-system/Make/Make.py build \
             --configurationPath="$RUNNER_TEMP/iphone.json" \
@@ -209,6 +210,25 @@ jobs:
           set -e
           if [ "$result" -ne 0 ]; then
             echo "::error::Make/Bazel entitlements target exited $result before plist validation"
+            # This diagnostic is restricted to the synthetic preflight; never
+            # apply it to personal.log or a real configuration.
+            python3 - <<'PREFLIGHT_LOG'
+          import os, pathlib, re
+          raw = (pathlib.Path(os.environ["RUNNER_TEMP"]) / "entitlements.log").read_text(errors="replace")
+          lines = []
+          for line in raw.splitlines():
+              line = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line).strip()
+              if not line or any(x in line.lower() for x in ("telegrambuild: running", "--define=", "api_hash", "api_id", "authorization", "password", "token", "credential", "secret", "subcommand", "variables.bzl")):
+                  continue
+              line = re.sub(r"https?://\S+", "[URL]", line)
+              line = re.sub(r"[A-Za-z0-9_-]{32,}", "[long value]", line)
+              line = line.replace(os.environ.get("HOME", "/nonexistent-home"), "[HOME]").replace(os.environ["RUNNER_TEMP"], "[TEMP]")
+              line = re.sub(r"[^\x20-\x7e]", " ", line)[:500]
+              lines.append(line)
+          errors = [line for line in lines if re.search(r"error|fatal|exception|failed|invalid|not found|cannot|could not|^File |^Traceback", line, re.I)]
+          for line in (errors[-20:] if errors else lines[-15:]):
+              print("Preflight detail: " + line.replace("::", ": :"))
+          PREFLIGHT_LOG
             exit "$result"
           fi
           echo "Entitlements target compiled; checking generated plist"
@@ -226,6 +246,13 @@ jobs:
               raise SystemExit("Unexpected standalone application identifier")
           PYENT
 
+      - name: Require valid personal Telegram API credentials before compiling
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          HOLYGRAM_ARCHIVE_PASSWORD: ${{ secrets.HOLYGRAM_ARCHIVE_PASSWORD }}
+        run: python3 .github/scripts/iphone_api.py configure
+
       - name: Compile the standalone iOS device target without extensions
         run: |
           set -euo pipefail
@@ -237,6 +264,17 @@ jobs:
       - name: Verify the IPA, startup configuration, resources and standalone packaging
         run: |
           set -euo pipefail
+          entitlements=bazel-bin/Telegram/TelegramEntitlements.entitlements
+          test -s "$entitlements"
+          plutil -lint "$entitlements"
+          python3 - "$entitlements" <<'REALENT'
+          import plistlib, sys
+          with open(sys.argv[1], "rb") as file:
+              entitlements = plistlib.load(file)
+          assert "com.apple.security.application-groups" not in entitlements
+          assert "aps-environment" not in entitlements
+          assert entitlements.get("application-identifier", "").split(".", 1)[-1] == "org.steaqel.HolyGram.Standalone"
+          REALENT
           archive=bazel-bin/Telegram/Telegram.ipa
           test -s "$archive"
           out="$RUNNER_TEMP/ipa-check"
